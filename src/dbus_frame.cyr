@@ -11,14 +11,12 @@
 # This module owns THE receive buffer. The SASL exchange borrows it
 # rather than keeping its own — dbus_session_sasl fills it through
 # tail/space/commit, and dbus_auth.cyr reads it through
-# base/have/consume: alloc() never frees, and a separate auth buffer
-# would either copy or lose the residual left when the server
-# pipelines its SASL reply.
+# base/have/consume: a separate auth buffer would either copy or lose
+# the residual left when the server pipelines its SASL reply.
 #
-# NOT REENTRANT. State is file-scope, matching dbus_sys.cyr and for
-# the same reason: `var buf[N]` inside a fn is STATIC in Cyrius, so
-# per-call scratch is a fiction. samvada is single-threaded by
-# design (public-api.md §Threading).
+# NOT REENTRANT. State is file-scope and static, matching dbus_sys.cyr:
+# one stream, one buffer. samvada is single-threaded by design
+# (public-api.md §Threading).
 
 # ---- header layout, message-relative ----
 #   +0  endian byte ('l' = 108 little, 'B' = 66 big)
@@ -56,10 +54,10 @@ fn dbus_frame_cap() { return 8192; }
 # another message (A-1). Now that header is refused on sight.
 fn dbus_frame_msg_max() { return 134217728; }
 
-# Pending-fd queue depth. Fixed, because alloc() never frees and a
-# growable queue leaks per push. On overflow the arriving fd is
-# CLOSED, not dropped — an unbounded fd leak inside a compositor is
-# worse than a refused message.
+# Pending-fd queue depth. Fixed: the peer decides how many descriptors
+# arrive, and must not decide how much memory they take. On overflow the
+# arriving fd is CLOSED, not dropped — an unbounded fd leak inside a
+# compositor is worse than a refused message.
 #
 # THE QUEUE HOLDS ONE MESSAGE'S DESCRIPTORS (1.1.2). Every read is
 # bounded to the message at the head of the buffer (dbus_frame_want), so
@@ -95,8 +93,8 @@ fn dbus_frame_fdq_cap() { return 8; }
 # ---- status codes ----
 # Deliberately OUTSIDE the errno band. samvada's convention is that
 # negatives are sd-bus errnos, and dbus_sys.cyr already spends -22
-# and -12, and passes recvmsg's own errnos through (its -71 for a
-# truncated receive went in 1.1.2). If a protocol fault shared that
+# and passes recvmsg's own errnos through (its -71 for a truncated
+# receive went in 1.1.2, its -12 in 1.1.3). If a protocol fault shared that
 # range, "the bus sent a malformed header" would be
 # indistinguishable from "recvmsg failed", which is exactly the
 # ambiguity the 0.5.1 audit found around -22.
@@ -180,12 +178,12 @@ fn dbus_frame_msg_serial(p) {
 }
 
 # ---- state ----
-var _dbf_buf   = 0;   # the single receive buffer
+var _dbf_buf[1024];   # the single receive buffer: dbus_frame_cap() bytes
 var _dbf_off   = 0;   # cursor: first unconsumed byte
 var _dbf_have  = 0;   # cursor: one past the last valid byte
 var _dbf_skip  = 0;   # bytes still to discard for an over-cap message
 var _dbf_eof   = 0;   # peer closed
-var _dbf_fdq   = 0;   # the head message's descriptors, in arrival order
+var _dbf_fdq[8];      # the head message's descriptors, in arrival order
 var _dbf_fdn   = 0;   # fds queued
 var _dbf_fdtot = 0;   # fds that arrived with the head message, queued or not
 var _dbf_fdbad = 0;   # 1: the head message's descriptor set is incomplete
@@ -194,7 +192,6 @@ var _dbf_fdbad = 0;   # 1: the head message's descriptor set is incomplete
 # message arrive before the request went out" is a comparison of two
 # positions rather than a count that has to be kept in step (1.1.2).
 var _dbf_abs0  = 0;
-var _dbf_ready = 0;
 # Bytes compaction has moved since init. Kept only so A-1's bound is a
 # test, not an argument: each message is moved at most once — compaction
 # runs only when the tail hits the cap, and it leaves the one partial
@@ -206,28 +203,17 @@ var _dbf_moved = 0;
 # count, which forgot the descriptors without closing them — a leak per
 # reconnect whenever the old connection died holding one.
 fn dbus_frame_init() {
-    if (_dbf_ready != 0) {
-        dbus_frame_close_fds();
-        _dbf_off = 0; _dbf_have = 0; _dbf_skip = 0; _dbf_eof = 0;
-        _dbf_moved = 0; _dbf_abs0 = 0;
-        return 0;
-    }
-    _dbf_buf = alloc(dbus_frame_cap());
-    if (_dbf_buf == 0) { return -12; }
-    _dbf_fdq = alloc(dbus_frame_fdq_cap() * 8);
-    if (_dbf_fdq == 0) { return -12; }
-    _dbf_off = 0; _dbf_have = 0; _dbf_skip = 0; _dbf_eof = 0; _dbf_fdn = 0;
-    _dbf_fdtot = 0; _dbf_fdbad = 0;
+    dbus_frame_close_fds();
+    _dbf_off = 0; _dbf_have = 0; _dbf_skip = 0; _dbf_eof = 0;
     _dbf_moved = 0; _dbf_abs0 = 0;
-    _dbf_ready = 1;
     return 0;
 }
 
 # ---- buffer access, for dbus_auth.cyr and the socket reader ----
-fn dbus_frame_tail()  { return _dbf_buf + _dbf_have; }
+fn dbus_frame_tail()  { return &_dbf_buf + _dbf_have; }
 fn dbus_frame_space() { return dbus_frame_cap() - _dbf_have; }
 fn dbus_frame_have()  { return _dbf_have - _dbf_off; }
-fn dbus_frame_base()  { return _dbf_buf + _dbf_off; }
+fn dbus_frame_base()  { return &_dbf_buf + _dbf_off; }
 
 fn dbus_frame_commit(n) {
     if (n <= 0) { return 0; }
@@ -257,14 +243,13 @@ fn dbus_frame_received() { return _dbf_abs0 + _dbf_have; }
 # not fit (dbus_frame_prepare), so compaction is rare rather than
 # per-read.
 #
-# memcpy with dst < src and a forward loop is what makes this safe;
-# lib/string.cyr's memcpy is a forward byte loop today and there is
-# no memmove. Stated at the call site because the guarantee is
-# undocumented upstream.
+# The two ranges can overlap, so it is memmove (cyrius 6.7.19). Until
+# 1.1.3 this was a memcpy that relied on lib/string.cyr copying forward,
+# which nothing there promises.
 fn dbus_frame_compact() {
     if (_dbf_off == 0) { return 0; }
     var live = _dbf_have - _dbf_off;
-    if (live > 0) { memcpy(_dbf_buf, _dbf_buf + _dbf_off, live); }
+    if (live > 0) { memmove(&_dbf_buf, &_dbf_buf + _dbf_off, live); }
     _dbf_moved = _dbf_moved + live;
     _dbf_abs0 = _dbf_abs0 + _dbf_off;
     _dbf_off = 0;
@@ -286,7 +271,7 @@ fn dbus_frame_push_fd(fd) {
         sys_close(fd);
         return dbus_frame_overflow();
     }
-    store64(_dbf_fdq + _dbf_fdn * 8, fd);
+    store64(&_dbf_fdq + _dbf_fdn * 8, fd);
     _dbf_fdn = _dbf_fdn + 1;
     return 0;
 }
@@ -312,10 +297,10 @@ fn dbus_frame_fd_bad()   { return _dbf_fdbad; }
 fn dbus_frame_claim_fd(i) {
     if (i < 0) { return (0 - 1); }
     if (i >= _dbf_fdn) { return (0 - 1); }
-    var fd = load64(_dbf_fdq + i * 8);
+    var fd = load64(&_dbf_fdq + i * 8);
     var j = i + 1;
     while (j < _dbf_fdn) {
-        store64(_dbf_fdq + (j - 1) * 8, load64(_dbf_fdq + j * 8));
+        store64(&_dbf_fdq + (j - 1) * 8, load64(&_dbf_fdq + j * 8));
         j = j + 1;
     }
     _dbf_fdn = _dbf_fdn - 1;
@@ -333,7 +318,7 @@ fn dbus_frame_take_fd() { return dbus_frame_claim_fd(0); }
 fn dbus_frame_close_fds() {
     var i = 0;
     while (i < _dbf_fdn) {
-        var fd = load64(_dbf_fdq + i * 8);
+        var fd = load64(&_dbf_fdq + i * 8);
         if (fd >= 0) { sys_close(fd); }
         i = i + 1;
     }
@@ -362,7 +347,7 @@ fn dbus_frame_want() {
         return rest;
     }
     if (avail < dbus_frame_hdr_size()) { return dbus_frame_hdr_size() - avail; }
-    var total = dbus_frame_total(_dbf_buf + _dbf_off, avail);
+    var total = dbus_frame_total(&_dbf_buf + _dbf_off, avail);
     if (total < 0) { return 0; }
     if (total > dbus_frame_cap()) { return 0; }   # dbus_frame_next drains it
     if (total <= avail) { return 0; }
@@ -417,7 +402,7 @@ fn dbus_frame_next() {
         return dbus_frame_need_more();
     }
 
-    var p = _dbf_buf + _dbf_off;
+    var p = &_dbf_buf + _dbf_off;
     var total = dbus_frame_total(p, avail);
     if (total == dbus_frame_badendian()) { return dbus_frame_badendian(); }
     if (total == dbus_frame_badproto())  { return dbus_frame_badproto(); }

@@ -64,8 +64,8 @@ any local user choose the descriptor `samvada_session_take_device()`
 returns** on the native backend (P1-1,
 `docs/audit/2026-10-29-p1-audit.md`; before 1.0.1 any signal's
 descriptor would do, since then one on a message samvada cannot
-parse). The C-shim backend is not affected. mabda pins `tag = "1.0.1"`; its logind path
-(`-D MABDA_LOGIND`) is off by default.
+parse). The C-shim backend is not affected. mabda has pinned 1.1.2 since
+its 4.4.0; its logind path (`-D MABDA_LOGIND`) is off by default.
 
 ## Response Timeline
 
@@ -127,10 +127,16 @@ trusts vs. validates:
   its own reason. The pre-0.5.1 list could not fire at all.
 - **No writes to system paths.** `/etc/`, `/bin/`, `/sbin/` are
   CI-rejected as string literals — samvada has no business
-  touching them. Same scan, same widened scope.
-- **No raw pointer arithmetic in user code.** Cyrius's
-  `load64` / `store64` over named offset constants (the
-  offset-table-on-heap pattern) replaces struct types.
+  touching them. Same scan, same widened scope. A path split over
+  literals joined with `+` is rejected too (1.1.3), but not reliably
+  when a conditional directive (`#ifdef`, `#else`, `#endif`, …) stands
+  between the pieces: the scan reads every arm, the compiler only the
+  one it takes. No file here is written that way; the gap is open in the
+  roadmap.
+- **Records are words at offsets, not structs.** samvada uses no
+  Cyrius struct types: its own records are module-scope arrays, read
+  and written with fixed-width loads and stores (`load64`, `store64`
+  and the narrower ones) at an offset from the array's address.
 - **`fncall6` ceiling honored.** Every C wrapper takes ≤6 args
   so dispatch stays portable across x86_64 SysV + aarch64.
 - **Fd-passing is duplicate-safe *and* `CLOEXEC`-safe.** The C
@@ -173,11 +179,20 @@ trusts vs. validates:
   zeroes both scratch buffers: `_samvada_outs` holds a raw
   `sd_bus *` that is dangling the instant `close_bus` runs, and
   `_samvada_sess` holds the resolved session object path.
-- **Buffers stay small and reviewable.** Every `var buf[N]` is
-  N *bytes*, and a `var` declaration of ≥64 KB — decimal or hex —
-  fails the CI security scan outright — large scratch belongs on the heap
-  via `alloc()`, where it can be reviewed as an allocation
-  rather than as static data shared across calls.
+- **Buffers stay small and reviewable.** An array of ≥64 KB, at module
+  scope or in a function, of whatever element type, fails the CI
+  security scan. (Until 1.1.3 the scan took `var buf[N]` for N
+  bytes everywhere; at module scope it is N 64-bit words.) One known
+  shape gets past it: when a fn has a `{` too many because the scan
+  reads every arm of an `#ifdef`, it takes the rest of the file for that
+  fn's body, and still counts a module-scope `var buf[N]` there in
+  bytes. No file here has such a fn; the gap is open in the roadmap.
+- **samvada keeps nothing on the consumer's heap** (1.1.3). All of its
+  buffers and its fn table are static arrays. Until then they were
+  blocks from `alloc()`, made on first use and kept, and a consumer that
+  took that memory back — with an allocation scope or `alloc_reset` —
+  left samvada receiving into, and calling through, memory that by then
+  held something else.
 - **The release supply chain is pinned.** The toolchain
   installer is fetched from a pinned commit SHA and
   checksum-verified before it executes, rather than piped into
@@ -243,7 +258,7 @@ defence is so a deployment can judge whether it holds.
   eight `public fn`s — every other fn is a compile error, which CI
   proves for every one of them (`tools/boundary_check.py`). But an `object;`
   build still exports every fn as a GLOBAL DEFAULT symbol (measured on
-  cyrius 6.7.18, contrary to the cyrius guide), so **C code** linked
+  cyrius 6.7.24, contrary to the cyrius guide), so **C code** linked
   against that object — the libsystemd-shim path — can still declare
   an internal `extern` and call it, `dbus_session_set_timeout_ms`
   included. Through 1.1.0 every internal was reachable from Cyrius too.
@@ -284,16 +299,13 @@ defended is misleading about what is wired.
   wired either; a consumer that needs it must implement it
   outside samvada. Filed as MED-7 in the 2026-09-09 audit and
   **decided** in ADR-0004: not delivered, by design.
-- **Live-bus end-to-end is unverified.** Behaviour against a
-  real `dbus-broker` + `systemd-logind` on a **seated** session
-  remains hardware-gated. `TakeControl` was reproduced live
-  against `systemd-logind` (without it, `TakeDevice` fails
-  `NotInControl`; with it, the call advances past the control
-  check), but the remaining path then hits an
-  environment-specific `AccessDenied` on a seatless session.
-  The full seated path is untested. Treat every runtime claim
-  about `TakeDevice` success as unproven until the roadmap's CG
-  lane (CG-2) clears.
+- **The seated path is proven for one kind of device, and for
+  1.1.2.** mabda took a DRM card from logind through the native
+  backend, presented on it, released it and took it again
+  (`docs/development/roadmap.md` § The seated run). Nobody has a
+  run on record that took an input device, or that switched VTs while a
+  device was held, and 1.1.3 itself has run only unseated. No CI job covers any of
+  this: a runner has no seat.
 - **samvada is single-threaded and has no locking.** Module
   scope state (`_samvada_table`, `_samvada_bus`,
   `_samvada_sess`, `_samvada_outs`) is unguarded, and the
@@ -342,10 +354,12 @@ the public API contract each closed with a test, a gate or a
 measurement, and the pass found real defects in three of them
 (`docs/audit/2026-10-29-audit.md`). samvada still does **not** claim
 to be audited-hardened: release tags are unsigned until the
-maintainer signs them, and a `TakeDevice` that transfers a real
-descriptor on a seated session has never run (the CG lane). Both are
-listed in [`docs/development/roadmap.md`](docs/development/roadmap.md)
-rather than omitted, and the C shim is retained as a fallback.
+maintainer signs them (listed in
+[`docs/development/roadmap.md`](docs/development/roadmap.md) rather
+than omitted), and the C shim is retained as a fallback. The other gap
+named here until 1.1.3 — no `TakeDevice` had ever transferred a real
+descriptor on a seated session — closed when mabda ran one (roadmap
+§ The seated run).
 
 **1.1.2's P(-1) pass found a HIGH the earlier passes missed**: any
 local user could choose the descriptor `TakeDevice` returned, through a
@@ -411,9 +425,9 @@ that matter:
 
 - **Live-bus behavioural validation.** `TakeControl`'s
   *necessity* was proven live, but no end-to-end `TakeDevice`
-  has ever succeeded — that needs an active **seated** session
+  had succeeded by then — that needs an active **seated** session
   holding a DRM device, which the probing host did not have.
-  This is the M1 gate.
+  (The native backend's has since: roadmap § The seated run.)
 - **`PauseDevice` / `ResumeDevice` delivery**, and
   `PauseDeviceComplete`. Not wired, by decision (MED-7 →
   ADR-0004; a VT seat only ever receives `PauseDevice("force")`,

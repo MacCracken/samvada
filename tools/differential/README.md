@@ -49,5 +49,6 @@ device. On a seated session both backends should succeed. A successful
 take is recorded as `0`, not as the descriptor, and the descriptor is
 closed: the two backends hand out different numbers for the same
 success (1.1.2; until then the raw numbers were compared, so a take
-that succeeded on both sides would have read as a breach). That seated
-run is the CG-lane check neither backend has had.
+that succeeded on both sides would have read as a breach). The native
+backend has taken a device on a seated session (roadmap § The seated
+run); the shim, and the two side by side, have not.

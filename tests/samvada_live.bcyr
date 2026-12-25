@@ -57,8 +57,8 @@ var _live_minor = 0;
 # (tests/samvada_live.bcyr re-pointed at the native backend or retired).
 fn _bench_live_handshake() {
     # Full connect + session-lookup + teardown each iteration.
-    # init re-uses the bump-allocated scratch after release, so the
-    # round-trip measures bus connect + GetSessionByPID, not alloc.
+    # init re-uses its static scratch, so the round-trip measures bus
+    # connect + GetSessionByPID.
     samvada_init(_live_table);
     samvada_release();
     return 0;

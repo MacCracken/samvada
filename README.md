@@ -1,6 +1,6 @@
 # samvada
 
-**Status: v1.1.2.** samvada speaks dbus natively, in Cyrius, over
+**Status: v1.1.3.** samvada speaks dbus natively, in Cyrius, over
 a raw unix socket. **No libsystemd, no C shim, no `pkg-config`,
 nothing for a consumer to link.**
 
@@ -25,13 +25,14 @@ samvada_release();
 
 Two honest caveats, both load-bearing:
 
-- **A `TakeDevice` that transfers a real descriptor has never run,
-  by anyone.** No seated session has been available. The
-  `SCM_RIGHTS` reply path *is* proven end to end against the live
-  bus via `Inhibit` (which returns an fd unprivileged and needs no
-  seat) — so samvada demonstrably receives descriptors. What is
-  unverified is logind's `TakeDevice` authorisation and DRM-master
-  semantics on a seated host.
+- **The seated path is proven for 1.1.2 and one kind of device.**
+  mabda ran it from a text console in November and December 2026:
+  logind handed over the DRM card, mabda presented 120 frames on it,
+  gave it back, and took it again
+  ([`roadmap.md`](docs/development/roadmap.md) § The seated run).
+  1.1.3 has not had such a run, only the unseated one (connect, pump,
+  release, connect again, on a live bus), and nobody has taken an
+  input device through samvada.
 - **`PauseDevice` / `ResumeDevice` are not delivered to consumers,
   by decision, not omission.** Ratified in
   [ADR-0004](docs/adr/0004-session-control-lifecycle-and-signal-visibility.md).
@@ -56,7 +57,7 @@ samvada_session_take_device(major, minor)    -> fd | -err
 samvada_session_release_device(major, minor) -> 0 | -err
 samvada_pump_signals()                       -> events_drained | -err
 samvada_release()                            -> 0   (idempotent)
-samvada_version()                            -> packed u32 — (1 << 16) | (1 << 8) | 2
+samvada_version()                            -> packed u32 — (1 << 16) | (1 << 8) | 3
 
 samvada_init(table)                          -> 0 | -err   ← C-shim entry
 samvada_main(table)                          -> 0 | -err   ← C-shim entry
@@ -122,7 +123,7 @@ whole integration — no C, no `pkg-config`, no `objcopy`.
 ```toml
 [deps.samvada]
 git     = "https://github.com/MacCracken/samvada.git"
-tag     = "1.1.2"
+tag     = "1.1.3"
 modules = ["dist/samvada.cyr"]
 ```
 
@@ -177,7 +178,7 @@ samvada/
 │   └── differential/      — runs both backends in one process, compares error codes
 ├── docs/                  — adr/ architecture/ guides/ development/ audit/ proposals/
 ├── cyrius.cyml            — package manifest; the toolchain pin lives here
-└── VERSION                — 1.1.2
+└── VERSION                — 1.1.3
 ```
 
 The fn-table obeys ADR-0002's **append-after-kind** invariant:
@@ -197,8 +198,7 @@ completion (1.0.1), its close-out
 first three missed — any local user could choose the descriptor
 `TakeDevice` returned — and was itself re-verified adversarially.
 **Take 1.1.2 or later.** **samvada is a stable release, not an
-audited-hardened one** — tags are unsigned and the seated
-`TakeDevice` path has never run; both are listed in
+audited-hardened one** — tags are unsigned, which is listed in
 [`SECURITY.md`](SECURITY.md) and
 [the roadmap](docs/development/roadmap.md), not omitted.
 
@@ -207,8 +207,9 @@ Report vulnerabilities per [`SECURITY.md`](SECURITY.md).
 ## Roadmap
 
 [`docs/development/roadmap.md`](docs/development/roadmap.md) —
-what is left. Next up is **v1.2.0**, retiring the C shim, gated on
-a consumer running the native path from a seated session.
+what is left. Next up is **v1.2.0**, retiring the C shim. It waited
+for a consumer to run the native path from a seated session, and mabda
+has.
 
 ## License
 

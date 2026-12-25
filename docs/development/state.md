@@ -14,23 +14,23 @@
 > below says which release it was last rewritten for — the tool
 > reports the file stale until it matches `VERSION`.
 
-<!-- state-sync:narrative 1.1.2 -->
+<!-- state-sync:narrative 1.1.3 -->
 
 ## At a glance
 
 <!-- state-sync:begin glance -->
 | | |
 |---|---|
-| **Version** | 1.1.2, released 2026-10-29 (`VERSION`, `CHANGELOG.md`) |
-| **Toolchain pin** | cyrius `6.7.18` (`cyrius.cyml [package].cyrius`) |
+| **Version** | 1.1.3, released 2026-12-24 (`VERSION`, `CHANGELOG.md`) |
+| **Toolchain pin** | cyrius `6.7.24` (`cyrius.cyml [package].cyrius`) |
 | **CI runners** | `ubuntu-26.04` — every job in `ci.yml`, `release.yml` |
 | **Pinned actions** | `actions/checkout` v7.0.1 · `actions/download-artifact` v8.0.2 · `actions/upload-artifact` v7.0.2 · `softprops/action-gh-release` v3.0.3 (by commit SHA) |
 | **Public surface** | 8 `public fn`s in `dist/samvada.cyr` (`tools/public_surface.txt`) |
-| **Internal fns** | 234, every one private to the bundle (`tools/boundary_check.py`) |
+| **Internal fns** | 233, every one private to the bundle (`tools/boundary_check.py`) |
 | **FFI table** | 11 slots, 88 bytes; `kind` at `+64` (`src/samvada_ffi.cyr`) |
 | **`[lib] modules`** | 10, `src/visibility.cyr` first |
 | **stdlib leaves** | 10 declared (`cyrius.cyml [deps]`): string, fmt, alloc, io, vec, str, syscalls, assert, tagged, fnptr; the bundle needs 4 (`dist/samvada.deps`): alloc, syscalls, string, fnptr |
-| **Tests** | 1152 asserts in 6 suites, none failing (§ Tests) |
+| **Tests** | 1205 asserts in 6 suites, none failing (§ Tests) |
 | **sd-bus errno map** | 186 rows (`tests/fixtures/sdbus_errno_map.tsv`) |
 | **Wire fixtures** | 15 captures, 14 REAL and 1 SYNTHETIC (`tests/fixtures/dbus/MANIFEST.md`) |
 | **CPU bench baselines** | 4 (`tests/samvada.bcyr`) |
@@ -39,20 +39,20 @@
 ## Version
 
 <!-- state-sync:begin version -->
-**1.1.2** — released 2026-10-29, on cyrius `6.7.18`.
+**1.1.3** — released 2026-12-24, on cyrius `6.7.24`.
 <!-- state-sync:end version -->
 
-A deep P(-1) pass: one HIGH — any local user could choose the descriptor
-`TakeDevice` returned — five MEDIUM, and an adversarial re-verification
-of the repairs (`docs/audit/2026-10-29-p1-audit.md`). Descriptors are
-attributed by stream position, with every read bounded to one message;
-`take_device` checks the descriptor is the device asked for; calls are
-bounded by their deadline alone, send and receive; the public layer
-holds devices by number; the surface, boundary and security-scan gates
-were rebuilt on a comment-aware lexer, and every bypass the reviewers
-demonstrated is a planted violation that must fail. Same toolchain as
-1.1.0; consumers need cyrius **≥ 6.6.13** (was 6.6.5: the bundle now
-calls `fd_wait_ready` and `sys_statx`).
+A toolchain patch with one real repair: samvada keeps nothing on the
+consumer's heap any more. Its buffers and its fn table were `alloc()`
+blocks made on first use and kept, so a consumer that made its first
+call inside an allocation scope (cyrius 6.7.19), or reset the heap,
+crashed on a later one. They are static arrays now. The EINTR retries,
+the one 1.1.2 repair without a test, have tests; the security scan sees
+literals joined with `+`, the stdlib's `mmap` wrappers, and array sizes
+in bytes, with two gaps around `#ifdef` left open (§ Tools). The wire,
+the public surface and `dist/samvada.deps` are unchanged. Consumers need
+cyrius **≥ 6.7.22** (was 6.6.13: the bundle now calls
+`sys_clock_gettime` and `memmove`).
 
 samvada speaks dbus natively in Cyrius over a raw unix socket.
 `samvada_native_init()` gives a consumer a working bus connection
@@ -66,9 +66,14 @@ marshaller (1.0.0), the A-lane completion (1.0.1), its close-out
 (1.1.1, `docs/audit/2026-10-29-audit.md`) and the 1.1.2 P(-1) pass
 (`docs/audit/2026-10-29-p1-audit.md`), which found a HIGH the first
 three missed. **samvada is a stable
-release, not an audited-hardened one**: tags are unsigned, and the
-seated `TakeDevice` path has never run. Both are in `SECURITY.md` and
-the roadmap.
+release, not an audited-hardened one**: tags are unsigned (`SECURITY.md`
+and the roadmap).
+
+**The seated path has run, on 1.1.2**: mabda took a DRM card from logind
+through the native backend, presented on it, gave it back and took it
+again, on AMD and NVIDIA (roadmap § The seated run). That clears the
+gate the roadmap called the CG lane. 1.1.3 has run only unseated:
+connect, pump, release and connect again, on a live system bus.
 
 ## Toolchain
 
@@ -77,7 +82,7 @@ the roadmap.
   hardcoded in CI YAML.
 - CI additionally pins the **toolchain tarball's sha256**
   (`CYRIUS_TARBALL_SUM`) and the installer script's commit +
-  sha256 — at 1.1.0 the installer is the one at cyrius's `6.7.18`
+  sha256; the installer is the one at cyrius's `6.7.24`
   tag. A version bump without a sum bump fails loudly, which is
   intended.
 - **CI runners**: every job names its runner explicitly (§ At a
@@ -95,7 +100,7 @@ the roadmap.
     the bundle; `cyrius deps` consumes it downstream. From 6.6.18
     the sidecar is **derived by compiling the bundle** on six
     targets, not copied from `[deps] stdlib`, and the bundle
-    carries the matching `include` block. It still warns, at 6.7.18,
+    carries the matching `include` block. It still warns, at 6.7.24,
     that `sys_recvmsg` is undefined on x86_64-windows — a known warning, not
     work: samvada is Linux-only (roadmap § Out of scope).
   - `cyrius deps` writes `cyrius.lock` for a stdlib-only project
@@ -108,8 +113,8 @@ the roadmap.
   - **No native-aarch64 syscall numbers in samvada's code** (1.1.0).
     ELF-aarch64 builds rewrite x86 numbers through a compat chain
     that matches a number, so samvada uses the stdlib's `sys_*` /
-    `SYS_*` names, or the x86 number where none exists
-    (`clock_gettime` = 228, as `lib/chrono.cyr` spells it). A CI gate
+    `SYS_*` names; its last literal, `clock_gettime`, went in 1.1.3
+    (the tests keep a few x86 numbers where no name exists). A CI gate
     in the security job rejects any aarch64 region in `src/` or
     `tests/`. The aarch64 proof is behavioural, under
     `qemu-aarch64 -strace` (CHANGELOG 1.1.0).
@@ -129,7 +134,7 @@ Public surface — eight `public fn`s (`src/samvada.cyr`, plus
 
 - `samvada_native_init()` → `0 | -err`. **The supported entry
   point for the native backend.** Hides the FFI table entirely.
-  The table is allocated once and reused across init/release.
+  The table is static and is reused across init/release.
 - `samvada_version()` → `VERSION`, packed `(major << 16) | (minor << 8) | patch`.
 - `samvada_session_take_device(major, minor)` → `fd | -err`.
   Acquires session control on first use (ADR-0004) and hands it
@@ -212,12 +217,12 @@ Plumbing:
 ## Tests
 
 <!-- state-sync:begin tests -->
-**1152 asserts**, in 6 suites, none failing.
+**1205 asserts**, in 6 suites, none failing.
 
 | File | Asserts | Covers |
 |---|---|---|
-| `tests/samvada.tcyr` | 238 | public API, the pure-Cyrius mock backend, FFI layout invariants; the held-device table and the control lifecycle |
-| `tests/dbus_session.tcyr` | 512 | logind layer, reply provenance, descriptor attribution (the H1 proofs of concept), the `rdev` check, timeouts and the send deadline, devnum bounds, hostile SASL, the handshake and Hello over a socketpair; the sd-bus error table (every row of the fixture file, read at run time); disconnect, logind restart, Pause/Resume orderings; zero heap per call; sustained fd traffic |
+| `tests/samvada.tcyr` | 250 | public API, the pure-Cyrius mock backend, FFI layout invariants; the held-device table and the control lifecycle; the layer outliving an allocation scope |
+| `tests/dbus_session.tcyr` | 553 | logind layer, reply provenance, descriptor attribution (the H1 proofs of concept), the `rdev` check, timeouts and the send deadline, devnum bounds, hostile SASL, the handshake and Hello over a socketpair; the sd-bus error table (every row of the fixture file, read at run time); disconnect, logind restart, Pause/Resume orderings; zero heap per call; sustained fd traffic; the backend outliving an allocation scope; no static block running into the next global; a timer signal under a call, the handshake and a send (x86_64) |
 | `tests/dbus_frame.tcyr` | 135 | framing, the receive buffer, the head message's descriptors; bounded reads never cross a message; linear compaction, over-cap floods, the 128 MiB cap |
 | `tests/dbus_codec.tcyr` | 105 | marshal/unmarshal, overflow poisoning, fail-closed bounds, the field walk, whole-array validation, object paths |
 | `tests/dbus_sys.tcyr` | 91 | `SCM_RIGHTS`, every cmsg walked, 253-descriptor room, `MSG_CTRUNC` keeping the bytes, descriptor-leak counting |
@@ -228,8 +233,10 @@ Plumbing:
 `[build].test` entry, which asserts nothing; the `N passed` line it
 prints last counts files, not asserts (1.1.1's table misread it).
 Every repair in the 1.0.0, 1.0.1, 1.1.1 and 1.1.2 audits is
-mutation-tested but one: 1.1.2's EINTR retries (P1-5) have no test
-(`docs/audit/2026-10-29-p1-audit.md` § Still open).
+mutation-tested. 1.1.2's EINTR retries (P1-5) were the last, in 1.1.3:
+a timer signal every 10 ms while the test plays the peer. That group is
+x86_64 only, because the stdlib has no portable way to install a signal
+handler.
 
 On aarch64 (`qemu-aarch64` user mode) every suite passes but for five
 asserts that need `MSG_CTRUNC`, which qemu-user never delivers to the
@@ -261,8 +268,13 @@ guest (roadmap).
 - `tools/security_scan.py` — no process creation, no system paths, no
   ≥ 64 KB static buffers; a positive syscall allow-list, no executable
   memory, no `#define` / `enum` / `#derive` in the bundle; also judges
-  `dist/samvada.cyr` whole and `cyrius.cyml` (1.1.2). **A CI gate**,
-  with `--self-test`.
+  `dist/samvada.cyr` whole and `cyrius.cyml` (1.1.2). Since 1.1.3 a
+  path split over `+`-joined literals, the stdlib's `mmap` wrappers and
+  a module-scope array of 8,192 words or more are refused too, but for
+  two shapes it misreads: a split with a conditional directive between
+  the pieces, and an array after a fn that has a `{` too many when every
+  arm of an `#ifdef` is read (roadmap § Open; no file here has either).
+  **A CI gate**, with `--self-test`.
 - `tools/stdlib_allowed.txt` — the frozen `[deps].stdlib` list the scan
   holds `cyrius.cyml` to, each module with its reason.
 - `tools/rxbench.cyr` — the receive-path microbench (benchmarks Run 10);
@@ -304,36 +316,30 @@ guest (roadmap).
 
 ## Consumers
 
-- **mabda** — pins `[deps.samvada] tag = "1.0.1"` (on cyrius
-  6.7.5). No later release changes the API it calls, but 1.0.1 is
-  unsupported and carries P1-1 (HIGH) on the native backend
-  (`SECURITY.md` § Supported Versions), so re-pinning to 1.1.2 is
-  due — its 6.7.5 pin already meets the ≥ 6.6.13 floor; its
-  `[deps] stdlib` already declares every leaf it uses, so the
-  smaller sidecar does not reach it. It calls only
-  `samvada_session_take_device` / `samvada_session_release_device`,
-  under `-D MABDA_LOGIND` (off by default).
-  - **Downstream check, 1.1.2** (compile-only, as for 1.1.1): a
-    scratch copy of mabda on its own 6.7.5 pin builds
-    `programs/smoke.cyr` and `programs/native_present_e2e.cyr` under
-    `-D MABDA_LOGIND` against the 1.1.2 bundle (byte-identical to
-    `dist/samvada.cyr`), with no `undefined function` and no `private
-    to its file`. Neither was run — both reach DRM master.
+- **mabda** — 4.5.5 pins `[deps.samvada] tag = "1.1.2"`, on cyrius
+  6.8.0, which meets the ≥ 6.7.22 floor, so it can re-pin to 1.1.3 as it
+  is. Its library calls `samvada_session_take_device` /
+  `samvada_session_release_device`, and its live-bus program
+  `samvada_native_init` / `samvada_release` as well, all under
+  `-D MABDA_LOGIND` (off by default).
+  - **Downstream check, 1.1.3** (compile-only): a scratch copy of mabda
+    4.5.5 on its own 6.8.0 pin builds
+    `programs/native_present_logind_e2e.cyr` under `-D MABDA_LOGIND`
+    against the 1.1.3 bundle, and `programs/smoke.cyr` for agnos, with
+    no `undefined function` and no `private to its file`. Not run: the
+    first reaches DRM master.
   - How: mabda resolves samvada by **git tag**, and `cyrius build`
     re-resolves deps even with `--no-deps`, so a bundle dropped into
     `mabda/lib/` is overwritten before it compiles. In a scratch
-    copy, replace `git`/`tag` with `path = "<samvada checkout>"`
-    and delete its `cyrius.lock`. Then grep the build log: under
-    `-D MABDA_LOGIND` a missing samvada fn is a **warning**
-    (`undefined function`) and the build still exits 0 — confirmed
-    by building against a bundle with `samvada_session_take_device`
-    renamed away.
+    copy, replace `git`/`tag` with `path = "<samvada checkout>"`,
+    delete its `cyrius.lock` and build with `CYRIUS_LOCAL=1` (a `path`
+    counts only with it since cyrius 6.7.6). Then grep the build log
+    for `undefined function`: a missing samvada fn fails the build only
+    if the program can reach the call, and is a warning otherwise.
 - No second consumer exists. Everything in the roadmap's wishlist
   is gated on one.
 
 ## Next
 
 See [`roadmap.md`](roadmap.md). Next up is **v1.2.0** — retiring
-the C shim — gated on the CG lane: a consumer running the native
-path from a seated session. **A `TakeDevice` that transfers a real
-descriptor has never run, by anyone.**
+the C shim. The seated run it waited for has happened.

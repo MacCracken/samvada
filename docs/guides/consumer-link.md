@@ -1,4 +1,4 @@
-# Linking samvada into a consumer (v1.1.2)
+# Linking samvada into a consumer (v1.1.3)
 
 **Read the native path and stop.** As of 1.0, samvada speaks dbus
 natively in Cyrius — no C, no `libsystemd`, no `pkg-config`, no
@@ -37,17 +37,24 @@ consumers should not use it.**
 > recipe was compile-checked and its wrappers executed against a fake
 > libsystemd (`tools/shim_slot_check.c`), and again **not executed**
 > against the bus.
+>
+> **1.1.3 (cyrius 6.7.24), December 2026:** the same native handshake
+> re-run on the live system bus, unseated, from the 1.1.3 bundle built
+> with cyrius 6.7.22, 6.7.23, 6.7.24 and 6.8.0: init, pump, release and
+> re-init all as documented. The C-shim recipe was compile-checked and
+> its wrappers executed against the fake libsystemd, and **not
+> executed** against the bus.
 
 ## Adding samvada to your `cyrius.cyml`
 
 ```cyml
 [deps.samvada]
 git     = "https://github.com/MacCracken/samvada.git"
-tag     = "1.1.2"
+tag     = "1.1.3"
 modules = ["dist/samvada.cyr"]
 ```
 
-samvada's tags are **unprefixed** — `1.1.2`, not `v1.1.2`. Every
+samvada's tags are **unprefixed** — `1.1.3`, not `v1.1.3`. Every
 tag pushed to the repo is bare.
 
 > **Do not pin below 1.1.2**, and there are three independent
@@ -89,9 +96,9 @@ so check the bytes `cyrius deps` fetched against the release's
 they differ, and `samvada-<tag>.deps` covers the sidecar too:
 
 ```sh
-curl -sSfLO https://github.com/MacCracken/samvada/releases/download/1.1.2/SHA256SUMS
-grep -E ' samvada-1\.1\.2\.(cyr|deps)$' SHA256SUMS
-sha256sum lib/samvada.cyr ~/.cyrius/deps/samvada/1.1.2/dist/samvada.deps
+curl -sSfLO https://github.com/MacCracken/samvada/releases/download/1.1.3/SHA256SUMS
+grep -E ' samvada-1\.1\.3\.(cyr|deps)$' SHA256SUMS
+sha256sum lib/samvada.cyr ~/.cyrius/deps/samvada/1.1.3/dist/samvada.deps
 ```
 
 The sums must match row for row. Verified against a real release:
@@ -135,9 +142,9 @@ consumer never handles one. Do not call `samvada_init()` or
 
 ### Prerequisites (native)
 
-The Cyrius toolchain, **6.6.13 or later**: the bundle compiles under
-your manifest's pin and calls the stdlib's `fd_wait_ready`, first in
-6.6.13 (see "Upgrading from 1.1.1 to 1.1.2"). That is the whole list.
+The Cyrius toolchain, **6.7.22 or later**: the bundle compiles under
+your manifest's pin and calls the stdlib's `sys_clock_gettime`, first in
+6.7.22 (see "Upgrading from 1.1.2 to 1.1.3"). That is the whole list.
 No C compiler, no `pkg-config`, no `libsystemd`, no `cycc`, no `objcopy`.
 
 ---
@@ -156,8 +163,8 @@ unless you are deliberately linking the reference backend.
 - A C compiler. (`objcopy` is needed **only** if you pin cyrius
   below 6.6.2 — see step 3.)
 - `pkg-config` with `libsystemd.pc` discoverable.
-- The Cyrius toolchain, **6.6.13 or later** (the bundle calls the
-  stdlib's `fd_wait_ready`; see "Upgrading from 1.1.1 to 1.1.2"):
+- The Cyrius toolchain, **6.7.22 or later** (the bundle calls the
+  stdlib's `sys_clock_gettime`; see "Upgrading from 1.1.2 to 1.1.3"):
   both `cyrius` **and** `cycc`, which the installer drops side by
   side in `~/.cyrius/bin`. Step 2 invokes `cycc` directly.
 
@@ -191,7 +198,7 @@ builds the fn-table and hands it to samvada; you never see it.
 whole, keyed by tag:
 
 ```
-~/.cyrius/deps/samvada/1.1.2/deps/samvada_main.c
+~/.cyrius/deps/samvada/1.1.3/deps/samvada_main.c
 ```
 
 Most consumers vendor a copy into their own `deps/` rather than
@@ -221,7 +228,7 @@ impossible.)
 
 `cyrius build` produces a finished executable, not a relocatable
 object, and it has no `--emit-object` flag. On the pinned
-toolchain (6.7.18) passing one fails up front, on stderr:
+toolchain (6.7.24) passing one fails up front, on stderr:
 
 ```
 error: cyrius build: unknown option '--emit-object'
@@ -261,7 +268,7 @@ compile-verified `include` block — `alloc`, `syscalls`, `string`,
 other leaves in that loop are there for **your** code (`fmt`,
 `io`, …), not samvada's. `cycc` includes each file once, so the
 repeats are harmless, and the order is no longer load-bearing
-(both verified on 6.6.20 and again on 6.7.18; through 1.0.1 the bundle had no
+(both verified on 6.6.20, 6.7.18 and 6.7.24; through 1.0.1 the bundle had no
 includes and had to come last). `cycc` is the bare compiler: it
 does **not** apply the manifest's `[deps].stdlib` auto-include
 that `cyrius build` gives you, so the unit has to name every leaf
@@ -276,9 +283,9 @@ Check the result before moving on — `file build/app.o` must say
 
 ### 3. Symbol localization — NO LONGER NEEDED on cyrius ≥ 6.6.2
 
-**Skip this step.** No cyrius that can build the 1.1.2 bundle needs
-it: the bundle needs 6.6.13 or later ("Upgrading from 1.1.1 to
-1.1.2"), and every cyrius from 6.6.2 on hides these names. It is kept
+**Skip this step.** No cyrius that can build the 1.1.3 bundle needs
+it: the bundle needs 6.7.22 or later ("Upgrading from 1.1.2 to
+1.1.3"), and every cyrius from 6.6.2 on hides these names. It is kept
 here because the failure it prevents is otherwise impossible to
 diagnose.
 
@@ -305,10 +312,10 @@ toolchain:
 the *visibility* that was fixed. Checking with `nm` alone will
 mislead you.)
 
-Re-checked on 6.7.18 for 1.1.0: all eight are still
-`bind=GLOBAL vis=HIDDEN` in the object, and the linked binary's
-dynamic symbol table exports none of them. That binary was linked,
-not run.
+Re-checked on 6.7.24 for 1.1.3: all eight, and `memmove`, which the
+stdlib has had since 6.7.19, are `bind=GLOBAL vis=HIDDEN` in the
+object, and the linked binary's dynamic symbol table exports none of
+them. That binary was linked, not run.
 
 **If you are pinned below 6.6.2**, add:
 
@@ -490,9 +497,10 @@ that your pin is ≥ 0.5.1.
 Device numbers are the real ones, and `card0` is not universal:
 `stat -c '%t %T' /dev/dri/card*` prints major and minor in hex
 (`e2 1` → major 226, minor 1). To actually receive an fd you need
-an **active, seated** session holding the device — the hardware
-gate tracked as the CG lane in
-[`roadmap.md`](../development/roadmap.md).
+an **active, seated** session, and no compositor holding the device:
+from a desktop, a text console with the display manager stopped. That
+is how mabda ran it ([`roadmap.md`](../development/roadmap.md) § The
+seated run).
 
 ### Teardown
 
@@ -510,7 +518,7 @@ not after. Message-level detail in
 ## What is NOT wired
 
 **`PauseDevice` and `ResumeDevice` never reach you.** Do not
-design a consumer around them: no release through 1.1.2 delivers
+design a consumer around them: no release through 1.1.3 delivers
 them, on either backend.
 
 The C shim populates slot +48 (`sb_subscribe_pause_resume`) and
@@ -537,14 +545,15 @@ for the conditions under which any of it is
 built.
 
 The practical consequence for a compositor: logind revokes
-DRM-master on VT switch, and samvada (through 1.1.2, either backend)
+DRM-master on VT switch, and samvada (through 1.1.3, either backend)
 gives you no notification that it happened. Your fd simply goes quiet.
 
 Two more things worth stating plainly:
 
-- **Live-bus end-to-end on a seated session is unverified.**
-  Everything up to and including `TakeControl` is measured;
-  `TakeDevice` succeeding is not, and that gate is hardware.
+- **The seated path has been run with DRM cards only, and on
+  1.1.2.** mabda took a card, presented on it, released it and took it
+  again ([`roadmap.md`](../development/roadmap.md) § The seated run). An
+  input device goes through the same call and has not been tried.
 - **samvada is single-threaded and has no locking.** Every public
   fn reads and writes module-scope state with plain `load64` /
   `store64`, and `_samvada_outs` is a shared 16-byte scratch that
@@ -575,7 +584,7 @@ Two more things worth stating plainly:
    shim then dispatches into your version and samvada is never
    initialised. Delete it; give your entry point any other name
    and call it from `main()`.
-3. **Re-vendor the shim** from the checkout you re-pin to (1.1.2,
+3. **Re-vendor the shim** from the checkout you re-pin to (1.1.3,
    item 7). A 0.5.0 shim against a 0.5.1-or-later bundle leaves slot
    +72 null, and `samvada_init` returns `-38` (`-ENOSYS`) rather
    than walking into a guaranteed `NotInControl`.
@@ -591,7 +600,7 @@ Two more things worth stating plainly:
    success value leaking through — and now returns `0` as the
    contract always said. Both are non-negative, so a consumer
    branching on `rc < 0` needs no edit.
-7. **Re-pin to `1.1.2`.**
+7. **Re-pin to `1.1.3`.**
 
 Behaviour you get for free, with no code change:
 `TakeControl` / `ReleaseControl` around the session (which is
@@ -629,6 +638,38 @@ you:
 5. Nothing to do about the C shim: it still builds and still
    works. It retires at 1.2.0.
 
+## Upgrading from 1.1.2 to 1.1.3
+
+The public surface is unchanged and `dist/samvada.deps` is unchanged
+(`alloc`, `syscalls`, `string`, `fnptr`). One thing can reach your
+build, and one at run time:
+
+1. **Your cyrius pin must be 6.7.22 or later** (it was 6.6.13). The
+   bundle calls the stdlib's `sys_clock_gettime` (first in cyrius
+   6.7.22) in place of a raw syscall number, and its `memmove`
+   (6.7.19). It compiles under **your** manifest's pin, not samvada's.
+   Verified by compiling a consumer of the bundle with each toolchain's
+   own `cycc` and stdlib. On 6.7.21 it fails:
+
+   ```
+   warning: undefined function 'sys_clock_gettime'
+   error: refusing to emit binary with 1 reachable undefined function(s) (pass --allow-undef to downgrade)
+   ```
+
+   On 6.7.22, 6.7.23, 6.7.24 and 6.8.0 (mabda's pin) it builds. If you
+   cannot move your pin, stay on 1.1.2.
+2. **samvada no longer allocates.** Its buffers are static, 18,928
+   bytes of zero-initialised data in your program, where they were
+   18,672 bytes of your heap from the first connect on. So
+   `samvada_native_init` and `samvada_init` have no `-12` (`-ENOMEM`) of
+   their own, and you may call samvada inside an allocation scope, or
+   reset the heap, and go on using it. On 1.1.2 and earlier, keep the
+   first call to samvada out of any scope whose memory you take back.
+3. **Re-pin to `1.1.3`.**
+
+The C shim is unchanged but for comments: a vendored 1.1.2 copy is
+good.
+
 ## Upgrading from 1.1.1 to 1.1.2
 
 The public surface is unchanged and `dist/samvada.deps` is unchanged
@@ -646,7 +687,7 @@ build:
    error: refusing to emit binary with 1 reachable undefined function(s) (pass --allow-undef to downgrade)
    ```
 
-   On 6.6.13, 6.7.5 (mabda's pin) and 6.7.18 it builds.
+   On 6.6.13, 6.7.5 (mabda's pin then) and 6.7.18 it builds.
 2. **Re-pin to `1.1.2`** — and do: every native release from 0.11.0
    through 1.1.1 lets any local user choose the descriptor
    `samvada_session_take_device` returns (`SECURITY.md`).
@@ -680,7 +721,7 @@ unchanged. What can reach you (CHANGELOG 1.1.1 § Breaking):
    returns `-104`, every later call `-107`, and the pump `-104`:
    `samvada_release()`, then re-init.
 4. **A message declaring 128 MiB or more is refused**, `-105`.
-5. **Re-pin to `1.1.2`**, not 1.1.1 (see above).
+5. **Re-pin to `1.1.3`**, not 1.1.1 (see above).
 
 ## Upgrading from 1.0.2 to 1.1.0
 

@@ -70,10 +70,10 @@ fn samvada_backend_kind_null()         { return 0; }
 fn samvada_backend_kind_libsystemd()   { return 1; }
 fn samvada_backend_kind_pure_cyrius()  { return 2; }
 
-# Allocate a zero-filled fn-table on the heap. Used by
-# samvada_native_init (once) and the tests; a consumer cannot name
-# it since 1.1.1 (the bundle is private-by-default). The C shim keeps its
-# table in file-scope static storage and never calls this.
+# Allocate a zero-filled fn-table on the heap. For the tests and the
+# benches: samvada_native_init's table and the C shim's are both static,
+# and a consumer cannot name this since 1.1.1 (the bundle is
+# private-by-default).
 fn samvada_ffi_alloc() {
     var t = alloc(samvada_ffi_size());
     if (t == 0) { return 0; }

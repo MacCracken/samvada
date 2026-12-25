@@ -24,7 +24,7 @@ and this gate checks two things about it: that set equals the manifest,
 and the bundle really opens with its `private` marker, before any
 top-level declaration. That is stricter than any toolchain needs — what
 breaks is a marker after a top-level STATEMENT — but it is valid on all
-of them, and consumers may pin as low as 6.6.13. Until 1.1.1 Cyrius-level
+of them, and consumers may pin as low as 6.7.22. Until 1.1.1 Cyrius-level
 visibility was unused, every one of the bundle's 201 fns was reachable,
 and this gate approximated "public" as `samvada_*` minus the FFI plumbing.
 tools/boundary_check.py proves the boundary by compiling against it.
@@ -97,7 +97,7 @@ def parse_bundle(path):
     if why is not None:
         print("`private` IS NOT THE BUNDLE'S FIRST DECLARATION: keep src/visibility.cyr "
               "first in [lib] modules. Measured: after a top-level statement cyrius 6.6.5 and "
-              "6.7.5 refuse the marker ('unexpected private') and 6.7.18 refuses every later "
+              "6.7.5 refuse the marker ('unexpected private') and 6.7.24 refuses every later "
               "`public`; leading the bundle is valid on all of them")
         return None
     try:

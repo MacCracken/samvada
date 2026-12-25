@@ -40,7 +40,7 @@ fn _bench_release_idempotent() {
 fn main() {
     alloc_init();
 
-    # Bench 1 — FFI table allocation. Exercises alloc(72) + 9
+    # Bench 1 — FFI table allocation. Exercises alloc(88) + 11
     # store64 zero-fills. Batched to measure the alloc path, not
     # the per-iteration clock_gettime overhead.
     var b1 = bench_new("ffi_alloc");

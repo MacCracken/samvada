@@ -14,12 +14,12 @@
 # so to a consumer this marker covers the whole bundle, and the
 # `public fn` marks on the eight frozen fns (src/samvada.cyr,
 # src/dbus_session.cyr) are the only way in. It leads the bundle, which
-# is valid on every toolchain a consumer may pin (the floor is 6.6.13
-# since 1.1.2; it was 6.6.5).
-# Measured on 6.6.5, 6.7.5 and 6.7.18: a marker after top-level
+# is valid on every toolchain a consumer may pin (the floor is 6.7.22
+# since 1.1.3; it was 6.6.13 in 1.1.2 and 6.6.5 before).
+# Measured on 6.6.5, 6.7.5, 6.7.18 and 6.7.24: a marker after top-level
 # DECLARATIONS is fine, but after a top-level statement 6.6.5 and 6.7.5
-# refuse it ("unexpected private") and 6.7.18 refuses every later
-# `public`. tools/surface_check.py keeps it first.
+# refuse it ("unexpected private") and 6.7.18 and 6.7.24 refuse every
+# later `public`. tools/surface_check.py keeps it first.
 #
 # It is deliberately NOT included from src/lib.cyr. samvada's own build
 # and tests compile src/ as separate files, where a `private` here would
@@ -27,7 +27,7 @@
 # they pin.
 #
 # What it does NOT do: an `object;` build still exports every fn as a
-# GLOBAL DEFAULT symbol (measured on 6.7.18), so C code linked against
+# GLOBAL DEFAULT symbol (measured on 6.7.24), so C code linked against
 # that object can still declare an internal `extern`. The boundary is
 # Cyrius-level. tools/surface_check.py and ci.yml enforce it.
 private

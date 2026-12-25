@@ -38,8 +38,13 @@ Cyrius dbus client for the AGNOS suite.
    ```
 
    The scan (1.1.2) refuses process creation, system paths and large
-   static buffers by allow-list, and anything it cannot read. A new
-   `syscall(` number or `SYS_*` name needs a row in its allow-list
+   static buffers by allow-list, and anything it cannot read. String
+   literals joined with `+` are judged as the one literal the compiler
+   makes of them, and arrays by their size in bytes (1.1.3). It reads
+   every arm of an `#ifdef`, so it can miss a path split across one, and
+   an array after a fn whose arms do not balance their braces
+   (`docs/development/roadmap.md` § Open). A new `syscall(` number or
+   `SYS_*` name needs a row in its allow-list
    (`tools/security_scan.py`), and a new stdlib module a row in
    `tools/stdlib_allowed.txt`; `#define`, `enum` and `#derive` are
    refused in the bundle. The surface check freezes the eight-fn public
@@ -160,9 +165,14 @@ When a new logind / dbus call needs to flow through samvada:
 
 - Use `#` comments (not `//`).
 - Prefix module-internal functions with `_`.
-- Use `alloc(N)` for heap records, `store64` / `load64` for
-  field access — Cyrius has struct types now, but samvada uses
-  none; the offset-table-on-heap pattern is canonical here.
+- No `alloc()` in `src/`: the heap is the consumer's, who may take
+  any of it back (1.1.3). A record or a scratch buffer is a
+  module-scope array, `var x[N]` (N 64-bit words), read and written
+  through `&x` with `load64` / `store64` at an offset — Cyrius has
+  struct types now, but samvada uses none. A new array goes in
+  `test_no_static_block_runs_into_the_next`
+  (`tests/dbus_session.tcyr`). `samvada_ffi_alloc` is the one
+  exception, for the tests and benches.
 - Errors are negative sd-bus errnos for FFI-touching paths so
   the C convention passes through unchanged.
 - `cyrius fmt` is the arbiter of formatting; CI fails on drift.
@@ -192,8 +202,8 @@ categories. Common samvada prefixes:
    regenerates the derived facts (version, pins, counts, every suite's
    asserts) and says what is still stale. Commit, including `dist/`,
    `cyrius.lock` and `state.md`.
-3. Tag the release commit with a **bare** version (`1.1.1`, not
-   `v1.1.1`) and push the tag. `release.yml` checks the tag equals
+3. Tag the release commit with a **bare** version (`1.1.3`, not
+   `v1.1.3`) and push the tag. `release.yml` checks the tag equals
    `VERSION`, re-runs CI, rebuilds `dist/` and refuses to publish if
    it differs from the tag's, refuses a stale `state.md`
    (`tools/state_sync.py --check`), then publishes the bundle, its
@@ -208,8 +218,8 @@ nothing to verify against but GitHub itself (roadmap A-2,
 ```sh
 git config gpg.format ssh                         # or keep GPG
 git config user.signingkey ~/.ssh/id_ed25519.pub
-git tag -s 1.1.1 -m "samvada 1.1.1"
-git verify-tag 1.1.1                              # needs gpg.ssh.allowedSignersFile
+git tag -s 1.1.3 -m "samvada 1.1.3"
+git verify-tag 1.1.3                              # needs gpg.ssh.allowedSignersFile
 ```
 
 Once tags are signed, publish the public key (or an `allowed_signers`

@@ -49,15 +49,15 @@ jobs:
         # see ci.yml for the full rationale (0.5.1, audit MED-9). Keep the
         # SHA/SUM here in step with ci.yml's.
         env:
-          CYRIUS_INSTALL_SHA: "a1cf8c02667b3813c73126a825b2cfe7906b47ee"
-          CYRIUS_INSTALL_SUM: "28515fca7a89c31b1dfed2b0d605b7fdc9f877954b6d392ffd4d4df87ac8f5f7"
+          CYRIUS_INSTALL_SHA: "c2efdbe21ce6db2e67c980119cad156f167e0046"
+          CYRIUS_INSTALL_SUM: "a58e37cc80839a0b94ad60f04f42a28e4c921412d0a4396f89bbe43cf0c74ef7"
           # sha256 of cyrius-<version>-x86_64-linux.tar.gz itself.
-          CYRIUS_TARBALL_SUM: "1411e773c565ebcc5d9995e4920dedc9ff9d848babe0a570fd347c81702c47fe"
+          CYRIUS_TARBALL_SUM: "dfb669a976a457985510dcd90999e541449c625b1624e2351205d9541757be38"
         run: |
           set -euo pipefail
           CYRIUS_VERSION="${CYRIUS_VERSION:-$(grep -oP '(?<=^cyrius = ")[^"]+' cyrius.cyml)}"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSfL -o install.sh \
+          curl -sSfL --retry 5 --retry-all-errors -o install.sh \
             "https://raw.githubusercontent.com/MacCracken/cyrius/${CYRIUS_INSTALL_SHA}/scripts/install.sh"
           echo "${CYRIUS_INSTALL_SUM}  install.sh" | sha256sum -c -
           # Pin the toolchain BYTES, not merely the installer script.
@@ -71,7 +71,7 @@ jobs:
           # Bump deliberately alongside the cyrius.cyml version pin; a
           # version bump without a sum bump fails loudly here, which is
           # the point.
-          curl -sSfL -o cyrius.tar.gz \
+          curl -sSfL --retry 5 --retry-all-errors -o cyrius.tar.gz \
             "https://github.com/MacCracken/cyrius/releases/download/${CYRIUS_VERSION}/cyrius-${CYRIUS_VERSION}-x86_64-linux.tar.gz"
           echo "${CYRIUS_TARBALL_SUM}  cyrius.tar.gz" | sha256sum -c -
           CYRIUS_VERSION="$CYRIUS_VERSION" \

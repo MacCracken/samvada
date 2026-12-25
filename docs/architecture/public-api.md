@@ -1,4 +1,4 @@
-# Public API surface (v1.1.2)
+# Public API surface (v1.1.3)
 
 This page is the canonical map of samvada's public contract: what
 each fn returns, what it requires, and which test pins it.
@@ -33,8 +33,8 @@ gate that existed.
 are frozen across the v0.x line and across the v1.0 pivot: the
 names, the arity, and the sign convention (`>= 0` success,
 negative `-errno` failure) do not change. The C shim's retirement
-(ADR-0001; deferred past 1.0, now scheduled for 1.2.0 and gated on
-the CG lane — `roadmap.md`) does not touch them. A consumer that
+(ADR-0001; deferred past 1.0, now scheduled for 1.2.0 —
+`roadmap.md`) does not touch them. A consumer that
 branches on `rc < 0` and never on a magnitude compiles and runs
 unchanged from `0.2.0` through `1.0.0`.
 
@@ -78,6 +78,9 @@ under its `### Fixed`):
   answers `-22` for a device it already holds and `-24` when 256 are
   held, both without a round trip, and `-9` when a backend reports
   success with no descriptor.
+
+`1.1.3` takes one away: samvada no longer allocates, so `samvada_init`
+and `samvada_native_init` have no `-12` of their own.
 
 `0.5.1`'s **breaking** change is at the C/link surface, not the
 Cyrius API: `deps/samvada_main.c` no longer defines `main()`
@@ -125,13 +128,13 @@ safety is a v1.0+ design conversation, not a v0.x property.
 | Fn | In | Out | Error path |
 |---|---|---|---|
 | [`samvada_version`](#samvada_version) | (none) | packed u32 | — |
-| [`samvada_init`](#samvada_init) | `table` | `0 \| -err` | -22 / -16 / -12 / -38 / -107 / sd-bus negatives |
+| [`samvada_init`](#samvada_init) | `table` | `0 \| -err` | -22 / -16 / -38 / -107 / sd-bus negatives |
 | [`samvada_session_take_device`](#samvada_session_take_device) | `major`, `minor` | `fd \| -err` | -22 / -38 / -107 / -9 / -24 / sd-bus negatives |
 | [`samvada_session_release_device`](#samvada_session_release_device) | `major`, `minor` | `0 \| -err` | -22 / -38 / -107 / sd-bus negatives |
 | [`samvada_pump_signals`](#samvada_pump_signals) | (none) | `events \| -err` | -22 / -38 / -107 / sd-bus negatives |
 | [`samvada_release`](#samvada_release) | (none) | `0` | (none — idempotent) |
 | [`samvada_main`](#samvada_main) | `table` | `0 \| -err` | (delegates to `samvada_init`) |
-| `samvada_native_init` | (none) | `0 \| -err` | -12 / -22 / (delegates to `samvada_init`) |
+| `samvada_native_init` | (none) | `0 \| -err` | -22 / (delegates to `samvada_init`) |
 
 **`samvada_native_init()`** is the entry point for the **native
 backend, which is 1.0's default** — it builds an FFI table populated
@@ -140,7 +143,7 @@ hands it to `samvada_init`. It takes no arguments precisely because
 CLAUDE.md forbids exposing an FFI table in a public signature, so a
 native consumer never sees one. A consumer wanting zero libsystemd
 calls this and **not** `samvada_init` / `samvada_main`, which are the
-C-shim entry points. The table is allocated once and reused across
+C-shim entry points. The table is one static block, reused across
 init/release cycles.
 
 > **The eight above are the only fns a consumer can call** (1.1.1).
@@ -212,7 +215,7 @@ which this entry used to contradict. Calling
 `samvada_release` returns `-16` (`-EBUSY`) rather than
 overwriting (and leaking) the live bus + scratch — the 0.2.2
 HIGH-1 fix. The legitimate re-init-after-release path reuses the
-already-allocated scratch buffers.
+same static scratch buffers.
 
 The `TakeControl` step landed in **0.5.1** and is not optional
 window dressing. logind rejects `TakeDevice` with
@@ -250,10 +253,9 @@ guaranteed failure.
   mutating a slot mid-session changes where the next call
   dispatches. `deps/samvada_main.c` satisfies this with a
   file-scope `static int64_t samvada_fn_table[FFI_SIZE / 8]`;
-  `samvada_native_init` satisfies it with one `samvada_ffi_alloc()`
-  table, kept in `_dbs_table` (a consumer cannot name
-  `samvada_ffi_alloc` since 1.1.1), whose
-  bump-allocated memory is never freed. This contract was
+  `samvada_native_init` satisfies it with one static table,
+  `_dbs_table` (a block from `alloc()` until 1.1.3, which a consumer's
+  allocation scope could take back). This contract was
   undocumented before 0.5.1 and is the reason the shim's table
   moved off the C stack.
 - **Post on success**: `_samvada_table` / `_samvada_bus` /
@@ -276,12 +278,11 @@ guaranteed failure.
   before returning, so the bus is closed if it was opened, the
   scratch is wiped, the public API is disarmed, and the next
   `samvada_init` starts clean rather than returning `-16`. This
-  covers the three alloc failures (`-12`: the session path, the out
-  scratch, and the held-device table added in 1.1.2), a null
-  `open_system_bus` / `get_session_path` / `take_control` slot
-  (`-38`), an `open_system_bus` error, `-107`, and a
-  `get_session_path` dispatch error — nine paths in
-  `src/samvada.cyr`, all self-cleaning. Pinned by
+  covers a null `open_system_bus` / `get_session_path` /
+  `take_control` slot (`-38`), an `open_system_bus` error, `-107`,
+  and a `get_session_path` dispatch error — six paths in
+  `src/samvada.cyr`, all self-cleaning (nine until 1.1.3, with three
+  allocation failures that can no longer happen). Pinned by
   `test_failed_init_does_not_latch_ebusy`. Note that the `-38` from a null
   `get_session_path` slot is reached with the bus already open.
 
@@ -295,7 +296,6 @@ guaranteed failure.
 | `0` | success | bus opened, session resolved; the `take_control` slot validated, no control taken (ADR-0004) |
 | `-22` (`-EINVAL`) | bad table | `table == 0`, OR the kind word at `+64` is not `1` / `2` (includes `0`, the NULL backend, and any unknown value) |
 | `-16` (`-EBUSY`) | already initialized | called again without an intervening `samvada_release` (`_samvada_table != 0`); guards the double-init bus+scratch leak fixed in 0.2.2 (HIGH-1) |
-| `-12` (`-ENOMEM`) | alloc failure | scratch buffers couldn't be allocated |
 | `-38` (`-ENOSYS`) | slot unwired | the `open_system_bus`, `get_session_path` **or `take_control`** slot is null. The `take_control` case (new in 0.5.1) means the backend table predates 0.5.1 — rebuild the shim against the current `deps/samvada_main.c` |
 | `-107` (`-ENOTCONN`) | bus open returned NULL | C wrapper succeeded but didn't write a bus handle |
 | any other `< 0` | sd-bus errno pass-through | from `GetSessionByPID`: `-113` (`ServiceUnknown` — logind is not on the bus), `-6` (`NoSessionForPID` — this process is in no session), `-13` (perm denied); from connecting, `-2` (no system-bus socket). **Both backends agree on every named error** since 1.1.1: the native mapper is sd-bus's own table (`tests/fixtures/sdbus_errno_map.tsv`, from libsystemd), including `System.Error.<ERRNO>`; before 1.1.1 it returned `-2` for `ServiceUnknown` and `-5` for most other names. The native transport can add `-110` (`-ETIMEDOUT`, the 25 s deadline or an expired receive timeout), `-104` (`-ECONNRESET`, the connection dropped during the call), `-107` (`-ENOTCONN`, a call after it dropped), `-71` (`-EPROTO`, a malformed reply or corrupt stream) and `-105` (`-ENOBUFS`, a message declaring ≥ 128 MiB). From the handshake (native, 1.1.2): `-13` only when the bus refuses authentication, `-110` / `-104` / `-71` / the errno otherwise — see the error catalog. (`TakeControl`'s `-13` comes from `samvada_session_take_device`, which takes control, not from init.) |
@@ -502,8 +502,9 @@ activation. The slots at +48 / +56 stay reserved and unwired.
   `F_DUPFD_CLOEXEC` failure, the arguments it sends and its errno
   pass-through, plus `devnum_ok` (a device number outside uint32 is
   `-EINVAL`, with nothing sent) and the read-back `fd < 0` branch
-  (`-EBADF`, `fd_out` -1). Live-bus exercise remains HW-gated through
-  mabda's logind dispatcher.
+  (`-EBADF`, `fd_out` -1). On a live bus the native backend's take is
+  exercised by mabda's seated run (`roadmap.md` § The seated run), not
+  by CI.
 
 ### `samvada_session_release_device`
 
@@ -667,10 +668,8 @@ fn samvada_release() -> 0
 Drop session control, close the bus, clear module state.
 **Idempotent** — safe to call any number of times, including on
 a samvada that never initialized (or had `samvada_init` return
-an error mid-flight). The scratch buffers are *not* freed
-(samvada's allocator is a bump allocator; the buffers live for
-process lifetime), but their **contents are zeroed** — see
-below.
+an error mid-flight). The scratch buffers are static and stay,
+but their **contents are zeroed** — see below.
 
 `ReleaseControl` is dispatched before `close_bus`, and only when
 `_samvada_bus != 0` and control is held — not when no device was
@@ -700,9 +699,8 @@ drawing before you call this.
   word held a raw `sd_bus *` that is **dangling** the instant
   `close_bus` runs; `_samvada_sess` held the session object
   path. Neither should survive a release, and before 0.5.1 both
-  did. The buffer *pointers* are deliberately left set, so a
-  later `samvada_init` reuses the same allocations rather than
-  bump-allocating a second pair.
+  did. The buffers themselves are static, and a later `samvada_init`
+  uses the same ones.
 
 - **Test**: `test_release_idempotent` — calls `samvada_release`
   twice on a never-init'd samvada and asserts both return `0`;
@@ -801,7 +799,7 @@ them directly.
 | `samvada_slot_release_control` | **New in 0.5.1.** Returns `80` — `sb_release_control(bus, sess_cstr) -> 0 \| -err`. Also appended after `kind` |
 | `samvada_ffi_size` | Returns `88` — total table size in bytes (11 slots). Was `72` (9 slots) through 0.5.0 |
 | `samvada_backend_kind_null` / `samvada_backend_kind_libsystemd` / `samvada_backend_kind_pure_cyrius` | Kind-word values: `0` / `1` / `2`. Since 0.5.1 only `1` and `2` are accepted by `samvada_init` |
-| `samvada_ffi_alloc` | Bump-allocate a zero-filled 88-byte table (`samvada_native_init`, once, and the tests — a consumer cannot name it since 1.1.1; the C shim uses its own file-scope `static` array instead) |
+| `samvada_ffi_alloc` | Bump-allocate a zero-filled 88-byte table, for the tests and benches (a consumer cannot name it since 1.1.1; `samvada_native_init`, since 1.1.3, and the C shim each use a static table of their own) |
 | `samvada_ffi_get_slot(t, off)` | Null-safe `load64(t + off)`. Returns `0` if `t == 0` |
 | `samvada_ffi_set_slot(t, off, fp)` | Null-safe `store64`. Returns `0` if `t == 0` — the null guard matters more here than on the read path, since an unguarded store to a null table writes to address `off` |
 | `samvada_ffi_kind(t)` | Convenience for `get_slot(t, samvada_slot_kind())` |
@@ -851,17 +849,21 @@ through the public fns above).
 |---|---|---|---|
 | `_samvada_table` | `samvada_init` | `samvada_release` | The **borrowed** fn-table pointer; reset to `0` on release. Never a copy of the table — see the lifetime contract under [`samvada_init`](#samvada_init) |
 | `_samvada_bus` | `samvada_init` | `samvada_release` | sd_bus handle; unref'd via `close_bus` slot, after `release_control` |
-| `_samvada_sess` | `samvada_init` | contents zeroed by `samvada_release`; pointer kept | Bump-allocated 512-byte buffer holding the NUL-terminated session object path. Lives for process lifetime |
-| `_samvada_outs` | `samvada_init` | contents zeroed by `samvada_release`; pointer kept | Bump-allocated 16-byte scratch. `samvada_init` transiently uses `+0` as the `bus_out` cell; `samvada_session_take_device` then reuses `+0` / `+8` for `(fd_out, inactive_out)` |
+| `_samvada_sess` | `samvada_init` | contents zeroed by `samvada_release` | Static 512-byte buffer holding the NUL-terminated session object path |
+| `_samvada_outs` | `samvada_init` | contents zeroed by `samvada_release` | Static 16-byte scratch. `samvada_init` transiently uses `+0` as the `bus_out` cell; `samvada_session_take_device` then reuses `+0` / `+8` for `(fd_out, inactive_out)` |
 | `_samvada_control` | the `TakeControl` a `samvada_session_take_device` sends with nothing held (ADR-0004) | `samvada_release`; a `ReleaseControl` that succeeds, or answers `NotInControl` or a bus failure | Session-control state: `0` not held, `1` held, `2` *may be held* — a `TakeControl` / `ReleaseControl`, or a take made with other devices held, timed out (1.1.2). `ReleaseControl` is owed in 1 and 2 |
-| `_samvada_held` | `samvada_init` (allocated once) | pointer kept; the count is reset | Bump-allocated table of 256 words, one `(major << 32) \| minor` per device handed out (1.1.2) |
+| `_samvada_held` | `samvada_session_take_device` | the count is reset | Static table of 256 words, one `(major << 32) \| minor` per device handed out (1.1.2) |
 | `_samvada_heldn` | `samvada_session_take_device` (+1 per fd handed out) | `0` at `samvada_init` and `samvada_release`; `samvada_session_release_device` removes one | Count of entries in `_samvada_held`; "the last device" means it reached 0 (1.1.2) |
 
-The buffer *pointers* survive `samvada_release` so a
-re-`samvada_init` reuses the same allocations. This is
-intentional — the bump allocator never frees, and reuse keeps
-the per-call paths alloc-free (a v1.0 perf goal). `samvada_init`
-re-zeroes both on every entry, and since 0.5.1 `samvada_release`
+**samvada allocates nothing (1.1.3).** The three buffers above are
+static arrays, and so are the native backend's: the receive and send
+buffers, the kernel structures and the fn table. Until 1.1.3 they were
+blocks from `alloc()`, made on first use and kept — but the heap is the
+consumer's. A consumer that called samvada inside an allocation scope
+(`alloc_push`, cyrius 6.7.19) and then took the scope's memory back, or
+that used `alloc_reset`, left samvada writing into, and calling through,
+memory in use for something else. `samvada_init`
+re-zeroes the first two on every entry, and since 0.5.1 `samvada_release`
 zeroes them on the way out too (LOW-5): `_samvada_outs + 0`
 otherwise retained a raw `sd_bus *` that is dangling the moment
 `close_bus` has run.
@@ -883,7 +885,7 @@ are `-errno` semantics inherited from sd-bus — magnitudes match
 | 2 | `ENOENT` | samvada **or** logind | no system-bus socket to connect to; or logind's `System.Error.ENOENT` (e.g. no such device node) |
 | 6 | `ENXIO` | sd-bus | no logind session for the caller's pid (`NoSessionForPID`), or `NameHasNoOwner`. Earlier revisions of this page listed 113 here; libsystemd 262 says 6 |
 | 9 | `EBADF` | C shim, native **or** samvada | the `TakeDevice` reply carried no usable descriptor — a peer-bus contract violation. In the shim it read back `fd < 0`, and `sb_take_device` returns this explicitly rather than reading a stale `errno` from a syscall it never made; natively (1.1.2), any malformed-reply case listed under [`samvada_session_take_device`](#samvada_session_take_device), including a descriptor that is not the device asked for; in the public layer (1.1.2), a backend that reported success with no descriptor. **In practice it is not a duplication failure** — a failed dup returns its own errno (see 23 / 24 below); only one failing with `EBADF` itself or with no errno reads back as 9, which a descriptor sd-bus has just handed over cannot produce |
-| 12 | `ENOMEM` | samvada | scratch buffer alloc failed |
+| 12 | `ENOMEM` | C shim, or sd-bus's mapping | libsystemd or the bus is out of memory (`NoMemory`). samvada's own scratch has been static since 1.1.3, and it returned this code when an allocation failed before |
 | 13 | `EACCES` | sd-bus **or** native | logind denied: `TakeControl` on the first `take_device` (logind refuses control of this session — the seatless case), or `TakeDevice` (no DRM master available). Natively, from `samvada_init`, the bus refusing authentication (`REJECTED` / `ERROR`, or an `OK` without a 32-hex GUID). Until 1.1.2 the SASL loop also answered `-13` for a server that closed, a receive error, `EINTR`, or a reply split over more than 32 reads; those now carry `-104`, the errno, a retry and the deadline's `-110` |
 | 16 | `EBUSY` | samvada **or** logind | from `samvada_init`: called again before `samvada_release`; from `samvada_session_take_device` (since 0.6.0, ADR-0004): its `TakeControl(false)` against a session another controller already holds (`System.Error.EBUSY`) |
 | 22 | `EINVAL` | **five sources — ambiguous** | see below |
@@ -960,14 +962,14 @@ page cannot enumerate.
 
 ## Test coverage map
 
-Each public symbol's pins in `tests/samvada.tcyr` — **238
+Each public symbol's pins in `tests/samvada.tcyr` — **250
 asserts**, all green with no bus, no logind and no device. The
-suite as a whole is **1152 asserts** across six suites; see
+suite as a whole is **1205 asserts** across six suites; see
 [`state.md`](../development/state.md) for the per-file split:
 
 | Fn | Test group | Asserts |
 |---|---|---|
-| `samvada_version` | `v1.1.2 packed triple` | 4 (packed + 3 lanes) |
+| `samvada_version` | `v1.1.3 packed triple` | 4 (packed + 3 lanes) |
 | `samvada_init` (null) | `init rejects null table` | 1 |
 | `samvada_init` (NULL kind) | `init rejects NULL-kind table` | 2 (alloc + reject) |
 | `samvada_init` (unknown kind) | `init rejects an unknown backend kind` | 2 (`kind=99` rejected, `PURE_CYRIUS` accepted) |
@@ -985,6 +987,7 @@ suite as a whole is **1152 asserts** across six suites; see
 | `samvada_release` | `release is idempotent` | 2 (two consecutive calls) |
 | `samvada_release` | `release drops control, closes bus, wipes scratch` | 10 |
 | `samvada_main` | `samvada_main: returns, and surfaces init's rc` | 3 |
+| `samvada_init` / `take_device` / `release_device` (memory) | `the public layer keeps nothing in the consumer's allocation scope` (1.1.3); the native backend's twin is in `tests/dbus_session.tcyr` | 12 |
 | `samvada_native_init` | none in `tests/samvada.tcyr` (it opens the real system bus); the table it builds is pinned by `native: populates every slot the C shim does` and `native: fn arities match the frozen fncallN shapes` in `tests/dbus_session.tcyr` | — |
 | (all public) | `each public fn dispatches through its OWN slot` | 7 |
 | FFI plumbing | `ffi: slot offsets pin C shim contract` | 12 (10 slots + kind + size) |
@@ -1025,21 +1028,19 @@ remains gated:
   `sb_take_device`'s `F_DUPFD_CLOEXEC` failure, its errno
   pass-through, the 256-event pump cap, `devnum_ok` and the
   read-back `fd < 0` branch.
-- **Live-bus end-to-end.** Still HW-gated and unverified.
+- **Live-bus end-to-end.** No CI job covers it: a runner has no seat.
+  mabda's `gpu_surface_configure_native_logind` ran the native backend
+  end to end from a seated text console on samvada 1.1.2, for its
+  4.4.0 and 4.5.3 releases (`roadmap.md` § The seated run): take a DRM
+  card, present on it, release it, take it again.
   `tests/samvada_live.bcyr` (the live-bus bench scaffold, 0.4.0)
   drives handshake / take_device / pump through a real table but
   SKIPs without a `LIBSYSTEMD`-kind backend, which the
-  standalone build can never provide. The behavioural gap closes
-  when mabda's `gpu_surface_configure_native_logind` runs
-  end-to-end on a real seated desktop session — **CG-1** in
-  `roadmap.md`, which gated the 1.0.0 tag until it expired by its own
-  clause and now gates 1.2.0, the C-shim retirement. (Earlier
-  revisions of this page called it "the M1 closeout gate"; that
-  lane was renumbered.) The 0.5.1 `TakeControl` fix was
+  standalone build can never provide. The 0.5.1 `TakeControl` fix was
   reproduced by hand against a running `systemd-logind` (without
   it, "You are not in control of this session"; with it, the
-  call advances past the control check), but that is a manual
-  observation, not a gate.
+  call advances past the control check), a manual observation, not a
+  gate.
 - **Signal delivery.** Untested because
   [unimplemented](#samvada_pump_signals) — slots 48 and 56 are
   populated by the shim and dispatched by nothing.
@@ -1050,7 +1051,7 @@ remains gated:
 - [ADR-0002 — append-after-kind FFI invariant](../adr/0002-append-after-kind-ffi-invariant.md) — why slots 72 / 80 landed where they did
 - [`dbus-marshalling.md`](dbus-marshalling.md) — wire format; §Session control for `TakeControl` / `ReleaseControl`, §PauseDevice / ResumeDevice for the signal gap
 - [`../guides/consumer-link.md`](../guides/consumer-link.md) — two-stage build (consumer-owned `main()` + `samvada_shim_init()`)
-- [`../development/roadmap.md`](../development/roadmap.md) — CG-1 (live-bus e2e), v1.2.0 (C-shim retirement)
+- [`../development/roadmap.md`](../development/roadmap.md) — the seated run (live-bus e2e), v1.2.0 (C-shim retirement)
 - [ADR-0004 — session-control lifecycle and signal visibility](../adr/0004-session-control-lifecycle-and-signal-visibility.md) — N0's outcome: control scoped to device ownership, no signal delivery
 - [`../audit/2026-09-09-audit.md`](../audit/2026-09-09-audit.md) — the CRIT / MED / LOW finding IDs cited throughout this page
 - [`../audit/2026-10-29-audit.md`](../audit/2026-10-29-audit.md) — the A-lane close-out (A-1, A-2, A-4, A-6) behind the 1.1.1 notes

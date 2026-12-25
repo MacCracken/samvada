@@ -191,7 +191,10 @@ Any one of these reopens it:
 1. A consumer needs to survive VT switching — the trigger is a
    consumer that calls `samvada_pump_signals()` at all.
 2. A seated session becomes available for testing, so a delivery
-   mechanism could be proven rather than asserted (the CG lane).
+   mechanism could be proven rather than asserted (the CG lane). *Met:
+   mabda has run samvada from a seated text console since November 2026
+   (roadmap § The seated run). The decision stands: no consumer calls
+   `samvada_pump_signals()` yet (condition 1).*
 3. The native marshaller lands and the fd-handoff question has to
    be answered anyway for `TakeDevice`.
 

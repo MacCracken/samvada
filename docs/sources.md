@@ -138,14 +138,13 @@ land here as numbered items (`[S-N]`) — never renumbered.
   `lib/syscalls_linux_common.cyr`, which holds the `sys_*`
   wrappers) — Linux syscall numbers. Through the stdlib's wrappers
   samvada uses `socket`, `connect`, `setsockopt`, `sendto`,
-  `recvmsg`, `fcntl`, `statx`, `close`, `getpid` and `poll` (via
-  `fd_wait_ready`), plus `clock_gettime` as the literal x86 number
-  `228` on every arch (`dbus_session_now_ms`); `SYS_EXIT (60)` only
+  `recvmsg`, `fcntl`, `statx`, `close`, `getpid`, `clock_gettime`
+  and `poll` (via `fd_wait_ready`); `SYS_EXIT (60)` only
   in the `src/main.cyr` / `src/test.cyr` entry points.
-- **[S-15] cyrius stdlib `alloc.cyr`** — bump-allocator
-  contract. samvada's scratch buffers (`_samvada_sess`,
-  `_samvada_outs`) live for process lifetime; this is the
-  documented stdlib behavior, not a samvada-specific choice.
+- **[S-15] cyrius stdlib `alloc.cyr`** — the bump allocator, its
+  resets and its allocation scopes. The heap belongs to the consumer,
+  who may take any of it back, which is why samvada keeps nothing
+  there (1.1.3).
 
 ## Native backend — kernel interfaces
 

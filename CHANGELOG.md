@@ -4,8 +4,71 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Added
+## [1.1.3] — 2026-12-24
 
+**Cyrius 6.7.18 → 6.7.24, and samvada off the consumer's heap.** The
+buffers samvada keeps between calls were blocks from the consumer's
+allocator, so a consumer that took that memory back left samvada
+writing to it, and calling through it. They are static arrays now. The
+one 1.1.2 repair without a test has one, and the security scan sees
+three things it did not. The public surface, the FFI layout (11 slots /
+88 bytes, `kind` at +64), `dist/samvada.deps` and what goes over the wire
+are unchanged. 1205 asserts (was 1152).
+
+### Breaking
+- **A consumer must pin cyrius ≥ 6.7.22 to build the 1.1.3 bundle** (was
+  6.6.13). It now calls the stdlib's `sys_clock_gettime` (first in 6.7.22)
+  and `memmove` (6.7.19); on 6.7.21 `cycc` refuses it with `undefined
+  function 'sys_clock_gettime'`. Verified by compiling a consumer of the
+  bundle with each toolchain's own `cycc` and stdlib: 6.7.18, 6.7.19 and
+  6.7.21 fail; 6.7.22, 6.7.23, 6.7.24 and 6.8.0 (mabda's pin) build, and
+  what they built connected, pumped, released and connected again on a
+  live system bus. **Migration:** move your pin to 6.7.22 or later
+  (`docs/guides/consumer-link.md` § Upgrading from 1.1.2 to 1.1.3).
+
+### Fixed
+- **Samvada kept its state in memory the consumer could take back.**
+  Seventeen buffers and the fn table came from `alloc()` on first use and
+  were kept for the life of the process: 18,672 bytes after the first
+  connect and pump. With cyrius
+  6.7.19's allocation scopes a consumer that makes its first call inside
+  `alloc_push()` / `alloc_pop()` frees them without knowing it, and
+  `alloc_reset()` always did. The next call then used memory that held
+  something else: a program that connected inside a scope and pumped after
+  it was killed by a signal (exit 139) with the 1.1.2 bundle, and runs
+  through with this one, which takes nothing from the scope. All of it is
+  static data now, 18,928 bytes of zeros that add nothing to the file.
+- **The security scan could be walked past in three ways**, two of them
+  opened by the toolchain. (1) `lib/io.cyr` includes `lib/mmap.cyr` since
+  6.7.19, so samvada's build could map memory, make it executable and
+  jump to it, and the scan knew only one of the names that takes; it
+  refuses every fn of that module now. (2) String literals joined with
+  `+` are one literal since 6.7.19, so `"/e" + "tc/hostname"` opened the
+  file and scanned clean; joined literals are judged as the one they
+  make. (3) The 64 KB buffer limit counted entries as bytes: a
+  module-scope `var b[N]` is N 64-bit words, and `var b: T[N]` was not
+  looked at. The first two were run end to end before the fix. Each is a
+  planted violation that must fail. Two rarer shapes can still get past
+  (2) and (3), because the scan reads every arm of an `#ifdef` and the
+  compiler only the one it takes: a path split by `+` with a conditional
+  directive between its pieces, and a module-scope `var b[N]` of 8,192
+  to 65,535 words after a fn that has a `{` too many when every arm is
+  read. Nothing in samvada has either; both are open in
+  `docs/development/roadmap.md`.
+- **The zero-heap test failed at random on a busy machine**: one of its
+  steps depended on what arrived within 20 ms. It decides by messages now.
+
+### Added
+- **Tests for the EINTR retries** (P1-5, the one 1.1.2 repair without
+  any). A timer signal arrives every 10 ms while a call waits, while the
+  handshake waits and while a send is blocked, and the handler plays the
+  peer on its third run, so a wait that gives up on a signal fails.
+  Taking out any one of the retries on those paths fails a test. They run
+  on x86_64 only: the stdlib cannot install a handler, so the test does
+  it with that architecture's syscall numbers and structures.
+- **Tests that samvada outlives an allocation scope**, for the public
+  layer and the native backend (they fail on 1.1.2), and one that no
+  static block, at the size its module uses, runs into the next global.
 - **`tools/state_sync.py` — the state.md hook CLAUDE.md described but
   nobody had built.** It regenerates the facts in
   `docs/development/state.md` that can be read off the tree — version
@@ -27,7 +90,34 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   commit after the tag would leave the tag's own `state.md` stale.
 
 ### Changed
-
+- **The toolchain pin is cyrius 6.7.24** (was 6.7.18), with the
+  installer's commit and sha256 and the toolchain tarball's sha256 in
+  both workflows. Both downloads are retried now: GitHub answered 503 to
+  the installer's while this release was prepared, and in `release.yml`
+  one such answer would leave a tag without a release.
+- **samvada has no `-12` (`-ENOMEM`) of its own.** It has nothing left to
+  allocate, so `samvada_init`, `samvada_main` and `samvada_native_init`
+  cannot run out. logind can still answer it.
+- **The clock is read through the stdlib** (`sys_clock_gettime`), not the
+  literal syscall number 228, which the scan no longer allows, and the
+  receive buffer is compacted with the stdlib's `memmove`.
+- **The seated run is on record.** The README, `SECURITY.md`, the roadmap
+  and the API docs said no `TakeDevice` had ever transferred a real
+  descriptor. mabda has done it from a text console, with 1.0.1 and
+  1.1.2, on AMD and NVIDIA: take the card, present on it, give it back,
+  take it again (`docs/development/roadmap.md` § The seated run). That was
+  the gate on deleting the C shim (1.2.0).
+- **Smaller and faster by the compiler.** The smoke binary is 104,688 B
+  (was 115,136), 12,920 B with DCE (was 20,928). Best of 488 runs of each
+  build taken in turn on a busy machine: an idle pump 1230 → 1068 ns, a
+  small signal drained 3821 → 3200 ns, a call whose reply is waiting 11.2
+  → 10.1 µs. 1.1.2's sources built with 6.7.24 measure the same as 1.1.3's
+  (`docs/benchmarks.md`, Run 11).
+- **Documentation corrected against 6.7.24**: `CLAUDE.md` said a `var
+  buf[N]` inside a fn is static data (it is on the stack) and that N is
+  always bytes (at module scope it is 64-bit words), `SECURITY.md`
+  that large buffers belong on the heap, and `CONTRIBUTING.md` that
+  records do. samvada keeps neither there now.
 - **Documentation sweep after 1.1.2.** Every living doc was checked
   against the code, tools and CI, and each finding against the code
   again before it was applied: stale descriptions of the CI and
@@ -37,8 +127,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   negative literals and block-scoped `var`s), file headers in `src/`
   and `tools/`, and the ADR and proposal status lines. Comments only
   in code; `dist/samvada.cyr` is regenerated to match. The released
-  1.1.2 entry below is corrected in one place: its EINTR retries
-  (P1-5) are the one repair with no test.
+  1.1.2 entry below is corrected in one place: it now says that its
+  EINTR retries (P1-5) had no test.
 
 ## [1.1.2] — 2026-10-29
 

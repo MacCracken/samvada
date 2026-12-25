@@ -4,7 +4,7 @@ This page documents the bytes that flow across the dbus socket
 when samvada calls into logind, through either backend — the
 libsystemd C shim, or the native Cyrius one (`src/dbus_*.cyr`,
 in the consumer bundle since the 0.11.0 cutover). It is *not* a
-general dbus tutorial — it is the slice of the spec the v1.1.2
+general dbus tutorial — it is the slice of the spec the v1.1.3
 fn-table actually exercises, written as the target the native
 marshaller was built against.
 
@@ -19,7 +19,7 @@ Every member name, signature and argument direction below was
 see [§Verification against logind](#verification-against-logind)
 for the exact commands and the raw output.
 
-## What samvada v1.1.2 sends
+## What samvada v1.1.3 sends
 
 Five logind method calls (plus the bus's `Hello`, see
 §[SASL EXTERNAL auth](#sasl-external-auth-connect-path)), one
@@ -646,10 +646,9 @@ The `-13` / `AccessDenied` on the fifth row is the pre-existing
 hardware gate, not a marshalling defect: the probing session had
 no seat (`loginctl list-sessions` showed `SEAT` empty), and
 `TakeDevice` "only works on devices that are attached to the
-seat of the given session". A seated end-to-end run is still
-unverified, and is the CG lane that now gates v1.2.0 (roadmap) —
-nothing in this document should be read as claiming the full path
-has been exercised against real DRM hardware.
+seat of the given session". A seated session has since been handed a
+real DRM card through these same messages, by the native backend
+(roadmap § The seated run); this table records the seatless probe.
 
 The two success rows above carry one detail worth writing into
 the marshaller's contract: **`sd_bus_call_method` returns a

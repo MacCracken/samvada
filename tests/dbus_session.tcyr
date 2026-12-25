@@ -1181,8 +1181,8 @@ fn test_out_of_range_devnum_is_refused_not_truncated() {
     # A null session is refused rather than dereferenced, on ALL FOUR
     # fns that take one. These ship in dist/samvada.cyr, so a caller
     # we do not control reaches them; strlen(0) is a segfault, not an
-    # error code. The public path survives only because samvada_init
-    # allocates a zeroed buffer — luck, not design, which is AUDIT-1's
+    # error code. The public path survived only because samvada_init
+    # allocated a zeroed buffer — luck, not design, which is AUDIT-1's
     # exact shape.
     #
     # The guard was first applied to the two device fns only, and
@@ -1230,7 +1230,7 @@ fn test_repeating_paths_do_not_grow_the_heap() {
     dbus_session_reset();
     dbus_frame_init();
 
-    # Warm up, so one-time lazy allocations are not counted as growth.
+    # Warm up: until 1.1.3 the first pump allocated its scratch.
     dbus_native_pump_signals(b);
     dbus_native_pump_signals(b);
 
@@ -1245,9 +1245,10 @@ fn test_repeating_paths_do_not_grow_the_heap() {
     # the per-message allocation is never reached. A call that only
     # times out exercises nothing: that mistake is what let the
     # per-message alloc survive the first version of this test.
-    # Each call below ends at its deadline once the 8 messages are
-    # examined: 20 ms, not the 25 s default.
-    assert_eq(dbus_session_set_timeout_ms(20), 0, "short call budget");
+    # Eight messages that answer another call, then the reply, so each
+    # call ends when it has examined them all. Until 1.1.3 there was no
+    # reply and a 20 ms budget ended the call; on a loaded machine that
+    # was sometimes too short, and the count below came out wrong.
     var sgz = alloc(8);
     store8(sgz, 111);                   # 'o'
     var txt = alloc(64);
@@ -1264,10 +1265,16 @@ fn test_repeating_paths_do_not_grow_the_heap() {
     var w = 0;
     var c = 0;
     while (c < 8) { w = w + s_copy(wire + w, dbus_marshal_buf(), one); c = c + 1; }
+    dbus_marshal_begin(dbus_marshal_type_return(), 1, 5001);
+    dbus_marshal_field_u32(dbus_marshal_f_replyser(), 4242);
+    dbus_marshal_end_fields();
+    dbus_marshal_finish();
+    w = w + s_copy(wire + w, dbus_marshal_buf(), dbus_marshal_len());
 
-    # Warm the path once so lazy one-time state is already allocated.
+    # Once before measuring: this allocated its scratch until 1.1.3.
     sys_write(a, wire, w);
-    dbus_session_call(b, 4242);
+    assert_eq(dbus_session_call(b, 4242), 0, "the reply behind eight others is found");
+    dbus_session_done();
 
     var before2 = alloc_used();
     var pos0 = dbus_frame_pos();
@@ -1275,13 +1282,14 @@ fn test_repeating_paths_do_not_grow_the_heap() {
     while (j < 10) {
         sys_write(a, wire, w);
         dbus_session_call(b, 4242);     # 8 messages examined and discarded
+        dbus_session_done();            # and the reply consumed
         j = j + 1;
     }
     # Measured, not counted by the loop (1.1.2: this used to add 8 per
     # iteration itself and assert the sum, which no defect could fail):
     # the framer's consume cursor moved past every byte of all 80.
     assert_eq(dbus_frame_pos() - pos0, w * 10,
-      "80 messages were actually framed and consumed, not zero");
+      "80 messages and 10 replies were actually framed and consumed, not zero");
     assert_eq(alloc_used() - before2, 0,
       "THE PIN: examining 80 messages allocates nothing (was 8 bytes EACH)");
 
@@ -2804,6 +2812,21 @@ fn test_field_order_cannot_change_acceptance() {
     return 0;
 }
 
+# Fill `fd`'s send side; the bytes it took. Nobody reads the other end.
+fn s_fill(fd) {
+    var junk = alloc(4096);
+    var i = 0;
+    while (i < 4096) { store8(junk + i, 0); i = i + 1; }
+    var filled = 0;
+    var more = 1;
+    while (more == 1) {
+        var n = sys_sendto(fd, junk, 4096, dbus_sys_msg_dontwait() | 16384, 0, 0);
+        more = 0;
+        if (n > 0) { filled = filled + n; more = 1; }
+    }
+    return filled;
+}
+
 # The send was outside every bound: a broker that stops reading blocked
 # the call for ever once the send buffer filled. Every send now carries
 # the call's deadline (1.1.2).
@@ -2814,18 +2837,7 @@ fn test_full_send_buffer_ends_at_the_deadline() {
     var b = (bus >> 32) & 0xFFFFFFFF;
     dbus_session_reset();
     dbus_frame_init();
-    # Fill b's send side: nobody reads a.
-    var junk = alloc(4096);
-    var i = 0;
-    while (i < 4096) { store8(junk + i, 0); i = i + 1; }
-    var filled = 0;
-    var more = 1;
-    while (more == 1) {
-        var n = sys_sendto(b, junk, 4096, dbus_sys_msg_dontwait() | 16384, 0, 0);
-        more = 0;
-        if (n > 0) { filled = filled + n; more = 1; }
-    }
-    assert(filled > 0, "the send side is full");
+    assert(s_fill(b) > 0, "the send side is full");
     assert_eq(dbus_session_set_timeout_ms(300), 0, "a 300 ms budget");
     var m = s_build_return(1, 0, 0, 0);
     var t0 = dbus_session_now_ms();
@@ -2842,8 +2854,324 @@ fn test_full_send_buffer_ends_at_the_deadline() {
     return 0;
 }
 
+# ---- a signal in the consumer (1.1.3) ----
+# Every wait and every blocking receive or send answers -EINTR when a
+# signal the consumer handles lands in it, and samvada goes round again
+# under the same deadline (1.1.2, P1-5). Nothing held that: the suites
+# spawn no process that could send a signal, and a stopped and continued
+# process never gets there, since the kernel restarts poll by itself.
+#
+# Here the process interrupts itself. SIGALRM every 10 ms, caught without
+# SA_RESTART, so whatever it lands in answers -EINTR; and the handler
+# plays the peer. On its third run it writes the reply, or empties the
+# full socket, so a call that gives up at the first signal fails, and one
+# that goes on finishes.
+#
+# x86_64 only. The numbers below are x86_64's, no compat row carries them
+# to aarch64, and the branches they drive are the same source on both.
+#ifdef CYRIUS_ARCH_X86
+var _s_sig_hits = 0;
+var _s_sig_fd   = 0;                    # the peer's end
+var _s_sig_buf  = 0;                    # what the third signal writes to it ..
+var _s_sig_len  = 0;                    # .. or, with no length, reads from it
+var _s_sig_act[4];                      # struct sigaction, the kernel's
+var _s_sig_it[4];                       # struct itimerval
+
+fn s_on_alarm(signo) {
+    _s_sig_hits = _s_sig_hits + 1;
+    if (_s_sig_hits < 3) { return 0; }
+    if (_s_sig_len == 0) {
+        sys_recvfrom(_s_sig_fd, _s_sig_buf, 65536, dbus_sys_msg_dontwait(), 0, 0);
+        return 0;
+    }
+    if (_s_sig_hits == 3) { sys_write(_s_sig_fd, _s_sig_buf, _s_sig_len); }
+    return 0;
+}
+
+# What the handler returns to: rt_sigreturn reads the signal frame at the
+# stack pointer, so this fn may not have a frame of its own.
+#naked
+fn s_sig_return() {
+    syscall(15);
+}
+
+# Start: SIGALRM every 10 ms, the peer being `fd`. `len` bytes at `buf`
+# are written to it by the third signal; 0 reads from it into `buf`.
+fn s_alarms_start(fd, buf, len) {
+    _s_sig_hits = 0;
+    _s_sig_fd = fd;
+    _s_sig_buf = buf;
+    _s_sig_len = len;
+    store64(&_s_sig_act + 0, &s_on_alarm);
+    store64(&_s_sig_act + 8, 0x04000000);       # SA_RESTORER, and no SA_RESTART
+    store64(&_s_sig_act + 16, &s_sig_return);
+    store64(&_s_sig_act + 24, 0);
+    var rc = syscall(13, 14, &_s_sig_act, 0, 8);
+    if (rc < 0) { return rc; }
+    store64(&_s_sig_it + 0, 0);  store64(&_s_sig_it + 8, 10000);
+    store64(&_s_sig_it + 16, 0);  store64(&_s_sig_it + 24, 10000);
+    return syscall(38, 0, &_s_sig_it, 0);
+}
+
+fn s_alarms_stop() {
+    store64(&_s_sig_it + 8, 0);
+    store64(&_s_sig_it + 24, 0);
+    syscall(38, 0, &_s_sig_it, 0);
+    return signal_default(14);
+}
+
+# One exchange with signals arriving in it: `sasl` runs the handshake, else
+# a call; `clock` 0 takes the clock away, so the receive itself blocks.
+fn s_signal_case(sasl, clock, label) {
+    var bus = s_pair();
+    var a = bus & 0xFFFFFFFF;
+    var b = (bus >> 32) & 0xFFFFFFFF;
+    dbus_session_reset();
+    dbus_frame_init();
+    dbus_auth_reset();
+    dbus_session_set_timeout_ms(10000);
+    var w = 0;
+    var n = 0;
+    if (sasl == 1) {
+        w = alloc(128);
+        n = t_put(w, "DATA\r\nOK 0123456789abcdef0123456789abcdef\r\nAGREE_UNIX_FD\r\n");
+    } else {
+        n = s_build_return(7, 0, 0, 0);
+        w = s_wire();
+    }
+    if (clock == 0) { dbus_session_fail_clock_after(0); }
+    assert_eq(s_alarms_start(a, w, n), 0, "the alarms are running");
+    var rc = 0;
+    if (sasl == 1) { rc = dbus_session_sasl(b); } else { rc = dbus_session_call(b, 7); }
+    s_alarms_stop();
+    assert_eq(rc, 0, label);
+    assert(_s_sig_hits >= 3, "and it was the third signal that let it finish");
+    sys_close(a);  sys_close(b);
+    dbus_session_reset();
+    return 0;
+}
+
+fn test_a_signal_does_not_fail_a_wait() {
+    test_group("native: a signal in the consumer fails neither a call nor the handshake");
+    s_signal_case(0, 1, "THE PIN: a call goes on waiting for its reply");
+    s_signal_case(0, 0, "THE PIN: and so does one whose receive itself was interrupted");
+    s_signal_case(1, 1, "THE PIN: the handshake goes on waiting");
+    s_signal_case(1, 0, "THE PIN: and so does one whose receive itself was interrupted");
+
+    # Nor does it buy the call more time.
+    var bus = s_pair();
+    var a = bus & 0xFFFFFFFF;
+    var b = (bus >> 32) & 0xFFFFFFFF;
+    dbus_session_reset();
+    dbus_frame_init();
+    dbus_session_set_timeout_ms(150);
+    var nothing = alloc(65536);
+    var n = s_build_return(1, 0, 0, 0);
+    assert_eq(s_alarms_start(a, nothing, 0), 0, "the alarms are running, the peer silent");
+    var t0 = dbus_session_now_ms();
+    var rc = dbus_session_call(b, 7);
+    var dt = dbus_session_now_ms() - t0;
+    s_alarms_stop();
+    assert(n > 0, "a request was built");
+    assert_eq(rc, -110, "a call nobody answers still times out");
+    assert(dt >= 150, "not before its budget");
+    assert(dt < 5000, "and signals do not start the budget again");
+    sys_close(a);  sys_close(b);
+    dbus_session_reset();
+    return 0;
+}
+
+fn test_a_signal_does_not_fail_a_send() {
+    test_group("native: a signal in the consumer does not fail a send");
+    var clock = 1;
+    while (clock >= 0) {
+        var bus = s_pair();
+        var a = bus & 0xFFFFFFFF;
+        var b = (bus >> 32) & 0xFFFFFFFF;
+        var sink = alloc(65536);
+        var msg = alloc(200);
+        dbus_session_reset();
+        assert(s_fill(b) > 0, "the send side is full");
+        var deadline = 0;
+        if (clock == 1) { deadline = dbus_session_now_ms() + 10000; }
+        assert_eq(s_alarms_start(a, sink, 0), 0, "the alarms are running");
+        var sent = _dbs_write(b, msg, 200, deadline);
+        s_alarms_stop();
+        if (clock == 1) {
+            assert_eq(sent, 200, "THE PIN: the wait for room goes on after a signal");
+        } else {
+            assert_eq(sent, 200, "THE PIN: and so does a send that blocks");
+        }
+        assert(_s_sig_hits >= 3, "and it was the third signal that made room");
+        assert_eq(dbus_session_closed(), 0, "the stream is intact");
+        sys_close(a);  sys_close(b);
+        dbus_session_reset();
+        clock = clock - 1;
+    }
+    return 0;
+}
+#endif
+
+# ---- the heap is the consumer's (1.1.3) ----
+# Through 1.1.2 every module kept its scratch in blocks from alloc(), made
+# on first use. A consumer that made that first use inside an allocation
+# scope (alloc_push, cyrius 6.7.19) and then took the scope's memory back
+# left samvada receiving into, and calling through, memory that was no
+# longer its own. Static arrays now; these two tests hold them.
+
+var _s_blk[64];                         # { address, bytes }, one pair per block
+var _s_blkn = 0;
+fn s_blk(p, n) {
+    store64(&_s_blk + _s_blkn * 16, p);
+    store64(&_s_blk + _s_blkn * 16 + 8, n);
+    _s_blkn = _s_blkn + 1;
+    return 0;
+}
+
+# Each array is declared as a literal word count, and used by the size its
+# module states in bytes. Listed by the second, with the scalar that
+# follows each, no two may overlap: what a module writes in its block does
+# not land in the next global. It does not hold the word counts themselves.
+# The compiler starts an array of 16 bytes or more on a 16-byte boundary, so
+# one that is a word short overlaps nothing where the padding takes up the
+# word: _dbs_scr, _dbs_sa, _dbs_stx and _samvada_sess pass that way, and
+# fail two words short (6.7.24).
+fn test_no_static_block_runs_into_the_next() {
+    test_group("native: no static block runs into the next global");
+    s_blk(&_dbus_iov, dbus_sys_iovec_size());
+    s_blk(&_dbus_mh, dbus_sys_msghdr_size());
+    s_blk(&_dbus_ctrl, dbus_sys_ctrl_size());
+    s_blk(&_dbus_rx, dbus_sys_fd_max() * 8);
+    s_blk(&_dbus_rxn, 8);
+    s_blk(&_dbf_buf, dbus_frame_cap());
+    s_blk(&_dbf_off, 8);
+    s_blk(&_dbf_eof, 8);
+    s_blk(&_dbf_fdq, dbus_frame_fdq_cap() * 8);
+    s_blk(&_dbf_fdn, 8);
+    s_blk(&_dbsk_tv, 16);
+    s_blk(&_dbm_buf, dbus_marshal_cap());
+    s_blk(&_dbm_at, 8);
+    s_blk(&_dbs_uniq, 256);
+    s_blk(&_dbs_uniqn, 8);
+    s_blk(&_dbs_ts, 16);
+    s_blk(&_dbs_clock_fail, 8);
+    s_blk(&_dbs_scr, 64);
+    s_blk(&_dbs_sa, dbus_socket_sockaddr_un_size());
+    s_blk(&_dbs_blob, dbus_auth_blob_len());
+    s_blk(&_dbs_stx, 256);
+    s_blk(&_dbs_table, samvada_ffi_size());
+    s_blk(&_samvada_sess, _SAMVADA_SESS_BUFLEN);
+    s_blk(&_samvada_outs, 16);
+    s_blk(&_samvada_control, 8);
+    s_blk(&_samvada_held, _samvada_held_cap() * 8);
+    s_blk(&_samvada_heldn, 8);
+    s_blk(&_s_iov, 8);                  # the first global after samvada's own
+    var bad = 0;
+    var i = 0;
+    while (i < _s_blkn) {
+        var p = load64(&_s_blk + i * 16);
+        var j = 0;
+        while (j < _s_blkn) {
+            var q = load64(&_s_blk + j * 16);
+            if (i != j) {
+                if (q >= p) { if (q < p + load64(&_s_blk + i * 16 + 8)) { bad = bad + 1; } }
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "THE PIN: no block runs into the next global");
+    return 0;
+}
+
+# Runs FIRST in main(): a block cached by an earlier test would be outside
+# the scope, and the test would prove nothing. Its own buffers are made
+# before the scope opens, so what the scope counts is samvada's.
+fn test_native_backend_outlives_an_allocation_scope() {
+    test_group("native: the backend keeps nothing in the consumer's allocation scope");
+    var hello = alloc(512);
+    var take = alloc(512);
+    var sasl = alloc(128);
+    var sasln = t_put(sasl, "DATA\r\nOK 0123456789abcdef0123456789abcdef\r\nAGREE_UNIX_FD\r\n");
+    var fo = alloc(8);
+    var ao = alloc(8);
+    var sg = alloc(8);
+    t_put(sg, "shb");
+    var sess = "/org/freedesktop/login1/session/_31";
+    s_send_init();
+    var bus = s_pair();
+    var a = bus & 0xFFFFFFFF;
+    var b = (bus >> 32) & 0xFFFFFFFF;
+    var y = s_dev("/dev/null");
+    var al = arena_allocator(65536);
+    assert(al != 0, "an arena for the scope");
+
+    assert_eq(alloc_push(al), 0, "the consumer opens the scope");
+    dbus_session_reset();
+    dbus_frame_init();
+    dbus_auth_reset();
+    dbus_socket_set_recv_timeout(b, 5, 0);
+    dbus_socket_set_send_timeout(b, 5, 0);
+    # The two replies, for serials 1 and 2.
+    dbus_marshal_begin(dbus_marshal_type_return(), 1, 5001);
+    dbus_marshal_field_u32(dbus_marshal_f_replyser(), 1);
+    dbus_marshal_field_sig(dbus_marshal_f_signature(), sg, 1);
+    dbus_marshal_end_fields();
+    dbus_marshal_body_str(":1.42", 5);
+    dbus_marshal_finish();
+    var hn = s_copy(hello, dbus_marshal_buf(), dbus_marshal_len());
+    dbus_marshal_begin(dbus_marshal_type_return(), 1, 5002);
+    dbus_marshal_field_u32(dbus_marshal_f_replyser(), 2);
+    dbus_marshal_field_str(dbus_marshal_f_dest(), 115, ":1.42", 5);
+    dbus_marshal_field_sig(dbus_marshal_f_signature(), sg + 1, 2);
+    dbus_marshal_field_u32(dbus_marshal_f_unixfds(), 1);
+    dbus_marshal_end_fields();
+    dbus_marshal_body_u32(0);
+    dbus_marshal_body_bool(0);
+    dbus_marshal_finish();
+    var tn = s_copy(take, dbus_marshal_buf(), dbus_marshal_len());
+
+    sys_write(a, sasl, sasln);
+    assert_eq(dbus_session_sasl(b), 0, "the handshake inside it");
+    sys_write(a, hello, hn);
+    assert_eq(dbus_session_hello(b), 0, "and Hello");
+    s_send_with_fd(a, take, tn, y);
+    assert_eq(dbus_native_take_device(b, sess, 1, 3, fo, ao), 0, "and a device");
+    sys_close(load64(fo));
+    assert_eq(dbus_native_pump_signals(b), 0, "and a pump");
+    assert_eq(alloc_scope_used(), 0, "THE PIN: none of it allocated a byte");
+    assert_eq(alloc_pop(), 0, "the consumer closes the scope");
+
+    # Take the memory back and write over all of it.
+    reset_via(al);
+    alloc_push(al);
+    var p = alloc(60000);
+    alloc_pop();
+    assert(p != 0, "the consumer reuses the arena");
+    var i = 0;
+    while (i < 60000) { store8(p + i, 0x5A); i = i + 1; }
+
+    _dbs_serial = 1;                    # the next call is serial 2 again
+    s_send_with_fd(a, take, tn, y);
+    assert_eq(dbus_native_take_device(b, sess, 1, 3, fo, ao), 0,
+      "THE PIN: a reply addressed to our unique name is still ours");
+    assert_eq(s_ino(load64(fo)), s_ino(y), "and it is the device");
+    sys_close(load64(fo));
+    assert_eq(dbus_native_pump_signals(b), 0, "and the bus is quiet, not broken");
+    var clean = 1;
+    i = 0;
+    while (i < 60000) { if (load8(p + i) != 0x5A) { clean = 0; } i = i + 1; }
+    assert_eq(clean, 1, "THE PIN: samvada wrote nothing into the consumer's memory");
+    sys_close(y);
+    sys_close(a);  sys_close(b);
+    dbus_session_reset();
+    return 0;
+}
+
 fn main() {
     alloc_init();
+    test_native_backend_outlives_an_allocation_scope();   # first: see the test
+    test_no_static_block_runs_into_the_next();
     test_native_populates_the_same_table();
     test_ffi_arities_match_the_frozen_dispatch();
     test_serial_counter();
@@ -2889,6 +3217,10 @@ fn main() {
     test_session_path_reply_is_checked();
     test_field_order_cannot_change_acceptance();
     test_full_send_buffer_ends_at_the_deadline();
+    #ifdef CYRIUS_ARCH_X86
+    test_a_signal_does_not_fail_a_wait();
+    test_a_signal_does_not_fail_a_send();
+    #endif
     return assert_summary();
 }
 

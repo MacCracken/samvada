@@ -63,8 +63,9 @@ that message with the signature `h` -> `hb` and the body extended by the
 boolean. Verified: the two decode identically except for those two fields.
 
 It is still marked SYNTHETIC. Treat any test that depends on it as weaker
-evidence than the rest, and replace it the moment a seated session is
-available (CG lane).
+evidence than the rest, and replace it when someone captures a real one:
+a seated session has had such a reply (roadmap § The seated run), but
+nobody recorded its bytes.
 
 ## What the capture established
 

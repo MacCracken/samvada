@@ -10,7 +10,7 @@
 ```sh
 cyrius deps                                 # resolve stdlib
 cyrius build src/main.cyr build/samvada     # smoke build
-cyrius test                                 # [build].test + tests/*.tcyr (1152 asserts)
+cyrius test                                 # [build].test + tests/*.tcyr (1205 asserts)
 ```
 
 ## Layout

@@ -39,10 +39,9 @@ fn dbus_marshal_f_sender()    { return 7; }
 fn dbus_marshal_f_signature() { return 8; }
 fn dbus_marshal_f_unixfds()   { return 9; }
 
-var _dbm_buf   = 0;
+var _dbm_buf[512];    # dbus_marshal_cap() bytes
 var _dbm_at    = 0;   # write cursor
 var _dbm_fend  = 0;   # where the header-fields array ended
-var _dbm_ready = 0;
 
 # ---- overflow guard ----
 # Every writer below advanced _dbm_at with NO check against
@@ -81,7 +80,7 @@ fn _dbm_pad_to(a) {
     var want = dbus_marshal_align(_dbm_at, a);
     if (_dbm_room(want - _dbm_at) == 0) { return -22; }
     while (_dbm_at < want) {
-        store8(_dbm_buf + _dbm_at, 0);
+        store8(&_dbm_buf + _dbm_at, 0);
         _dbm_at = _dbm_at + 1;
     }
     return 0;
@@ -89,7 +88,7 @@ fn _dbm_pad_to(a) {
 
 fn _dbm_u8(v) {
     if (_dbm_room(1) == 0) { return -22; }
-    store8(_dbm_buf + _dbm_at, v & 0xFF);
+    store8(&_dbm_buf + _dbm_at, v & 0xFF);
     _dbm_at = _dbm_at + 1;
     return 0;
 }
@@ -99,10 +98,10 @@ fn _dbm_u8(v) {
 # implementation does.
 fn _dbm_u32(v) {
     if (_dbm_room(4) == 0) { return -22; }
-    store8(_dbm_buf + _dbm_at + 0, v & 0xFF);
-    store8(_dbm_buf + _dbm_at + 1, (v >> 8) & 0xFF);
-    store8(_dbm_buf + _dbm_at + 2, (v >> 16) & 0xFF);
-    store8(_dbm_buf + _dbm_at + 3, (v >> 24) & 0xFF);
+    store8(&_dbm_buf + _dbm_at + 0, v & 0xFF);
+    store8(&_dbm_buf + _dbm_at + 1, (v >> 8) & 0xFF);
+    store8(&_dbm_buf + _dbm_at + 2, (v >> 16) & 0xFF);
+    store8(&_dbm_buf + _dbm_at + 3, (v >> 24) & 0xFF);
     _dbm_at = _dbm_at + 4;
     return 0;
 }
@@ -111,7 +110,7 @@ fn _dbm_bytes(p, n) {
     if (_dbm_room(n) == 0) { return -22; }
     var i = 0;
     while (i < n) {
-        store8(_dbm_buf + _dbm_at + i, load8(p + i));
+        store8(&_dbm_buf + _dbm_at + i, load8(p + i));
         i = i + 1;
     }
     _dbm_at = _dbm_at + n;
@@ -122,11 +121,6 @@ fn _dbm_bytes(p, n) {
 # Hello uses 0x00, and replies use 0x01 (NO_REPLY_EXPECTED).
 fn dbus_marshal_begin(mtype, flags, serial) {
     _dbm_bad = 0;                   # a new message starts unpoisoned
-    if (_dbm_ready == 0) {
-        _dbm_buf = alloc(dbus_marshal_cap());
-        if (_dbm_buf == 0) { return -12; }
-        _dbm_ready = 1;
-    }
     _dbm_at = 0;
     _dbm_u8(108);              # 'l'
     _dbm_u8(mtype);
@@ -189,10 +183,10 @@ fn dbus_marshal_field_sig(code, sig, len) {
 fn dbus_marshal_end_fields() {
     _dbm_fend = _dbm_at;
     var flen = _dbm_at - 16;
-    store8(_dbm_buf + 12, flen & 0xFF);
-    store8(_dbm_buf + 13, (flen >> 8) & 0xFF);
-    store8(_dbm_buf + 14, (flen >> 16) & 0xFF);
-    store8(_dbm_buf + 15, (flen >> 24) & 0xFF);
+    store8(&_dbm_buf + 12, flen & 0xFF);
+    store8(&_dbm_buf + 13, (flen >> 8) & 0xFF);
+    store8(&_dbm_buf + 14, (flen >> 16) & 0xFF);
+    store8(&_dbm_buf + 15, (flen >> 24) & 0xFF);
     _dbm_pad_to(8);
     return 0;
 }
@@ -227,12 +221,12 @@ fn dbus_marshal_finish() {
     var body_start = dbus_marshal_align(_dbm_fend, 8);
     var blen = _dbm_at - body_start;
     if (blen < 0) { blen = 0; }
-    store8(_dbm_buf + 4, blen & 0xFF);
-    store8(_dbm_buf + 5, (blen >> 8) & 0xFF);
-    store8(_dbm_buf + 6, (blen >> 16) & 0xFF);
-    store8(_dbm_buf + 7, (blen >> 24) & 0xFF);
+    store8(&_dbm_buf + 4, blen & 0xFF);
+    store8(&_dbm_buf + 5, (blen >> 8) & 0xFF);
+    store8(&_dbm_buf + 6, (blen >> 16) & 0xFF);
+    store8(&_dbm_buf + 7, (blen >> 24) & 0xFF);
     return _dbm_at;
 }
 
-fn dbus_marshal_buf() { return _dbm_buf; }
+fn dbus_marshal_buf() { return &_dbm_buf; }
 fn dbus_marshal_len() { return _dbm_at; }

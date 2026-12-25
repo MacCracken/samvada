@@ -20,11 +20,9 @@
 # tests/dbus_sys.tcyr (test_dbus_sys_layout) so a silent ABI drift
 # fails at CPU-test time.
 #
-# NOT REENTRANT, by construction. `var buf[N]` inside a fn is
-# STATIC data in Cyrius, not stack — consecutive calls share and
-# clobber it. samvada is single-threaded by design (see
-# public-api.md §Threading), so the scratch below is file-scope and
-# reused deliberately rather than accidentally.
+# NOT REENTRANT, by choice: the scratch below is file-scope and every
+# receive reuses it. samvada is single-threaded by design (see
+# public-api.md §Threading).
 
 # ---- struct layouts (LP64; identical on x86_64 and aarch64) ----
 # struct iovec  { void *iov_base@0; size_t iov_len@8; }            16 bytes
@@ -98,29 +96,26 @@ fn dbus_sys_fd_max()    { return 253; }
 fn dbus_sys_ctrl_size() { return 1032; }      # 16 + align8(253 * 4)
 
 # ---- scratch (file-scope; see the non-reentrancy note above) ----
-var _dbus_iov  = 0;   # 16 bytes
-var _dbus_mh   = 0;   # 56 bytes
-var _dbus_ctrl = 0;   # dbus_sys_ctrl_size() bytes
+# Static arrays, here and in every other module (1.1.3). They used to be
+# blocks from alloc(), made on the first call and kept in a global for the
+# life of the process — but the heap belongs to the CONSUMER. Since cyrius
+# 6.7.19 it can route every allocation into a scope (alloc_push) and take
+# the scope's memory back, and alloc_reset() always could take the whole
+# heap; samvada then went on using memory that held something else. An
+# init inside such a scope left the public API calling through a fn table
+# that had been overwritten: SIGSEGV on the next pump. tests/samvada.tcyr
+# and tests/dbus_session.tcyr start with that scope.
+#
+# A module-scope `var x[N]` is N 64-bit WORDS (inside a fn it would be N
+# bytes), zero at start.
+var _dbus_iov[2];     # 16 bytes
+var _dbus_mh[7];      # 56 bytes
+var _dbus_ctrl[129];  # dbus_sys_ctrl_size() bytes
 # The last receive's descriptors, in arrival order: every one is OURS
 # (the kernel installed it) and the caller must queue or close each.
-var _dbus_rx      = 0;   # dbus_sys_fd_max() * 8 bytes
+var _dbus_rx[253];    # one word for each of dbus_sys_fd_max()
 var _dbus_rxn     = 0;
 var _dbus_rxtrunc = 0;   # the kernel dropped ancillary data (MSG_CTRUNC)
-var _dbus_sys_ready = 0;
-
-fn _dbus_sys_init() {
-    if (_dbus_sys_ready != 0) { return 0; }
-    _dbus_iov = alloc(dbus_sys_iovec_size());
-    if (_dbus_iov == 0) { return -12; }
-    _dbus_mh = alloc(dbus_sys_msghdr_size());
-    if (_dbus_mh == 0) { return -12; }
-    _dbus_ctrl = alloc(dbus_sys_ctrl_size());
-    if (_dbus_ctrl == 0) { return -12; }
-    _dbus_rx = alloc(dbus_sys_fd_max() * 8);
-    if (_dbus_rx == 0) { return -12; }
-    _dbus_sys_ready = 1;
-    return 0;
-}
 
 fn _dbus_zero(p, n) {
     var i = 0;
@@ -134,7 +129,7 @@ fn dbus_sys_rx_truncated() { return _dbus_rxtrunc; }
 fn dbus_sys_rx_fd(i) {
     if (i < 0) { return (0 - 1); }
     if (i >= _dbus_rxn) { return (0 - 1); }
-    return load64(_dbus_rx + i * 8);
+    return load64(&_dbus_rx + i * 8);
 }
 
 fn _dbus_rx_add(fd) {
@@ -142,7 +137,7 @@ fn _dbus_rx_add(fd) {
         sys_close(fd);                        # cannot be held: never leak it
         return 0;
     }
-    store64(_dbus_rx + _dbus_rxn * 8, fd);
+    store64(&_dbus_rx + _dbus_rxn * 8, fd);
     _dbus_rxn = _dbus_rxn + 1;
     return 0;
 }
@@ -168,10 +163,7 @@ fn _dbus_rx_add(fd) {
 #
 #   returns  >= 0  descriptors collected (dbus_sys_rx_fd(0..n-1))
 #            -22   null buffer
-#            -12   the receive scratch could not be allocated
 fn dbus_sys_parse_rights(ctrl, ctrllen) {
-    var rc = _dbus_sys_init();
-    if (rc < 0) { return rc; }
     _dbus_rxn = 0;
     if (ctrl == 0) { return -22; }
     var hdr = dbus_sys_cmsghdr_size();
@@ -225,7 +217,6 @@ fn dbus_sys_parse_rights(ctrl, ctrllen) {
 #   returns  >= 0  bytes received; the descriptors are dbus_sys_rx_fd(0
 #                  .. dbus_sys_rx_count() - 1), and the caller owns them
 #            -22   null buffer, or buflen <= 0
-#            -12   the receive scratch could not be allocated
 #            other < 0  negative errno from recvmsg (no descriptors)
 #
 # MSG_CTRUNC no longer discards the bytes (1.1.2). The bytes are real
@@ -240,35 +231,33 @@ fn dbus_sys_parse_rights(ctrl, ctrllen) {
 fn dbus_sys_recv(fd, buf, buflen, flags) {
     if (buf == 0)      { return -22; }
     if (buflen <= 0)   { return -22; }
-    var rc = _dbus_sys_init();
-    if (rc < 0) { return rc; }
     _dbus_rxn = 0;
     _dbus_rxtrunc = 0;
 
-    store64(_dbus_iov + 0, buf);
-    store64(_dbus_iov + 8, buflen);
+    store64(&_dbus_iov + 0, buf);
+    store64(&_dbus_iov + 8, buflen);
     # Only the first cmsghdr is cleared: the walk reads no further than
     # the msg_controllen the kernel reports, and every byte inside it the
     # kernel wrote. Clearing all 1032 bytes cost ~150 ns on every receive,
     # an idle 60 Hz pump included (measured, 1.1.2).
-    _dbus_zero(_dbus_ctrl, dbus_sys_cmsghdr_size());
-    _dbus_zero(_dbus_mh, dbus_sys_msghdr_size());
-    store64(_dbus_mh + 16, _dbus_iov);
-    store64(_dbus_mh + 24, 1);
-    store64(_dbus_mh + 32, _dbus_ctrl);
-    store64(_dbus_mh + 40, dbus_sys_ctrl_size());
+    _dbus_zero(&_dbus_ctrl, dbus_sys_cmsghdr_size());
+    _dbus_zero(&_dbus_mh, dbus_sys_msghdr_size());
+    store64(&_dbus_mh + 16, &_dbus_iov);
+    store64(&_dbus_mh + 24, 1);
+    store64(&_dbus_mh + 32, &_dbus_ctrl);
+    store64(&_dbus_mh + 40, dbus_sys_ctrl_size());
 
-    var n = sys_recvmsg(fd, _dbus_mh, dbus_sys_msg_cmsg_cloexec() | flags);
+    var n = sys_recvmsg(fd, &_dbus_mh, dbus_sys_msg_cmsg_cloexec() | flags);
     if (n < 0) { return n; }
 
     # The kernel reports how much of the buffer it filled; never walk
     # past what we reserved, whatever it says.
-    var ctrllen = load64(_dbus_mh + 40);
+    var ctrllen = load64(&_dbus_mh + 40);
     if (ctrllen > dbus_sys_ctrl_size()) { ctrllen = dbus_sys_ctrl_size(); }
     if (ctrllen < 0) { ctrllen = 0; }
-    dbus_sys_parse_rights(_dbus_ctrl, ctrllen);
+    dbus_sys_parse_rights(&_dbus_ctrl, ctrllen);
 
-    var mflags = load32(_dbus_mh + 48);
+    var mflags = load32(&_dbus_mh + 48);
     var trunc = mflags & dbus_sys_msg_ctrunc();
     if (trunc != 0) { _dbus_rxtrunc = 1; }
     return n;

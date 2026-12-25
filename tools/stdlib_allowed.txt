@@ -12,11 +12,16 @@
 # exec, load code or map executable memory even if they are added here
 # (security_scan.py DENIED_STDLIB). A new module therefore needs a row here,
 # in review — and cannot be one of those.
+#
+# 1.1.3. `io` includes one of those since cyrius 6.7.19: mmap, which can map
+# executable memory. samvada's tests read their fixtures through `io`, so
+# it stays, and the scan refuses every one of mmap's fns by name instead
+# (security_scan.py MEMEXEC).
 
 string          strlen / memeq / print helpers
 fmt             fmt_int and friends (test and smoke output)
 alloc           the bump allocator (alloc_init / alloc)
-io              file reads (tests read their fixtures)
+io              file reads (tests read their fixtures); brings mmap, see above
 vec             growable vectors
 str             Str helpers
 syscalls        the sys_* wrappers and SYS_* numbers (judged by the scan's own syscall allow-list)

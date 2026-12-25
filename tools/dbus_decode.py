@@ -9,10 +9,10 @@ CHECK that document, so a decoder derived from it would agree with its
 errors. Where the two disagree, the captured bytes win.
 
 Its second job is to make the one synthetic fixture trustworthy. A
-hand-assembled `TakeDevice` reply cannot be captured (no seated session),
-so it is judged by a decoder that has first been shown to decode all
-thirteen REAL dbus messages (twelve REAL fixtures; the other two REAL
-fixtures are SASL text) correctly.
+hand-assembled `TakeDevice` reply has no captured twin (that takes a
+seated session), so it is judged by a decoder that has first been shown
+to decode all thirteen REAL dbus messages (twelve REAL fixtures; the
+other two REAL fixtures are SASL text) correctly.
 
 SPDX-License-Identifier: GPL-3.0-only
 """

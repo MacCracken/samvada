@@ -90,6 +90,29 @@ and the reviewer walked past it again; every bypass below is a control:
     (`name(` or `&name`; still bare words in C); `<sys/syscall.h>` — a
     header name is not code; and an unknown `#word` is a comment again.
 
+1.1.3 (cyrius 6.7.24). Three ways past it, the first two opened by the
+toolchain and run end to end before the fix; each is a control:
+
+  * lib/io.cyr includes lib/mmap.cyr since cyrius 6.7.19, and samvada
+    needs `io`. mmap_anon + cyr_mprotect + fncall0 ran machine code in a
+    test, scanning clean: of that module's names only cyr_mmap* was known.
+    All of them are findings now.
+  * string literals joined by `+` are one literal since cyrius 6.7.19, so
+    `"/e" + "tc/passwd"` reaches /etc. Joined runs are judged as cycc
+    joins them, piece by piece as they grow.
+  * the buffer rule counted entries as bytes: a module-scope `var b[N]` is
+    N * 8 bytes, and an element-typed `b: T[N]` was not looked at.
+
+Two shapes still get past the last two rules, and have no control yet
+(docs/development/roadmap.md § Open). Every arm of a conditional region is
+read here, where cycc reads only the one it takes:
+
+  * a join with a conditional directive between its pieces: the text of an
+    arm cycc drops joins the run, or breaks it;
+  * a fn with a `{` too many when every arm is read: its end is not found,
+    so the rest of the file counts as its body, and a module-scope
+    `var b[N]` there is counted in bytes, not words.
+
 Usage:  security_scan.py <repo-root>      scan src/ tests/ deps/, dist/samvada.cyr and cyrius.cyml
         security_scan.py --self-test      the positive and negative controls
 Exit:   0 clean, 1 findings (or a control failed), 2 usage error.
@@ -130,15 +153,18 @@ SPAWN_CYR = re.compile(W + r'(sys_[A-Za-z0-9_]*?(?:exec|fork|clone|spawn|system)
 SPAWN_CONST = re.compile(W + r'((?:SYS|__NR)_[A-Za-z0-9_]*?(?i:exec|fork|clone|spawn)[A-Za-z0-9_]*)' + E)
 # Executable memory and writing another process's: samvada never maps memory.
 MEMEXEC = re.compile(W + r'((?:sys_|SYS_|__NR_)?(?i:mmap|mmap2|mmap64|mprotect|pkey_mprotect|mremap|'
-                     r'process_vm_writev|ptrace)|PROT_EXEC|cyr_mmap[A-Za-z0-9_]*)' + E)
+                     r'process_vm_writev|ptrace)|PROT_EXEC|'
+                     r'cyr_(?:mmap|munmap|mprotect)[A-Za-z0-9_]*|mmap_[A-Za-z0-9_]+)' + E)   # lib/mmap.cyr's
 # The syscall( first arguments samvada uses — a POSITIVE list (1.1.2 final
 # pass): anything else is a finding. A new one needs a row here, in review.
 SYSCALL_NAMES = {"SYS_EXIT": "exit (src/main.cyr, src/test.cyr, the live bench)",
                  "SYS_FCNTL": "fcntl F_GETFD (tests/dbus_sys.tcyr: close-on-exec checks)"}
 SYSCALL_NUMBERS = {60: "exit (the tests' and benches' last line)",
                    48: "shutdown (tests/dbus_session.tcyr: a peer hangs up)",
-                   228: "clock_gettime (src/dbus_session.cyr: the monotonic deadline; "
-                        "the stdlib has no SYS_CLOCK_GETTIME)"}
+                   13: "rt_sigaction (tests/dbus_session.tcyr: SIGALRM, caught; "
+                       "the stdlib only ignores or restores a signal)",
+                   15: "rt_sigreturn (tests/dbus_session.tcyr: what that handler returns to)",
+                   38: "setitimer (tests/dbus_session.tcyr: the alarms)"}
 SYSCALL = re.compile(W + r'syscall' + E)
 SYS_NAME = re.compile(r'SYS_[A-Z0-9_]+')
 SYS_DECL = re.compile(W + r'(?:var|const|fn|enum|struct|union|trait|impl)\s+(SYS_[A-Za-z0-9_]*)')
@@ -149,8 +175,13 @@ FN_PARAMS = re.compile(W + r'fn\s*(?:' + IDENT + r')?\s*(?:<[^<>(){};]*>)?\s*\('
 ASM_CYR = re.compile(W + r'asm' + E)
 ASM_C = re.compile(W + r'(?:asm|__asm|__asm__)' + E)
 INCLUDE = re.compile(W + r'include\s*"')
+# `var b[N]` is N bytes in a function and N * 8 at module scope; `b: T[N]`,
+# a variable or a struct field, is N elements of T in either.
 BUFFER = re.compile(W + r'var\s+(' + IDENT + r')\s*\[([^\]\n]*)\]')
+BUFFER_TYPED = re.compile(W + r'(' + IDENT + r')\s*:\s*([A-Za-z0-9_*<>, ]*?)\s*\[([^\]\n]*)\]')
 BUFFER_MAX = 65536
+ELEMENT_BYTES = {"i8": 1, "u8": 1, "i16": 2, "u16": 2, "i32": 4, "u32": 4, "f32": 4,
+                 "i64": 8, "u64": 8, "f64": 8, "bool": 8, "cstring": 8, "u128": 16}
 SYS_DIRS = ("etc", "bin", "sbin")
 CYR_DIRECTIVES_REFUSED = {"ref": "#ref injects a data file's lines as declarations",
                           "pe_import": "#pe_import registers a foreign import",
@@ -164,14 +195,19 @@ C_INCLUDE_LINE = re.compile(r'^[ \t]*(?:#|%:)[ \t]*(include|include_next|import|
 C_SYSTEM_HEADER = re.compile(r'[ \t]*<([A-Za-z0-9_][A-Za-z0-9_+.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_+.-]*)*\.h)>[ \t]*')
 
 # Stdlib modules that fork, exec, load code or map executable memory — or
-# include one that does. Derived from cycc 6.7.18's ~/.cyrius/lib by
-# scanning each module (cyr_scan-stripped) for sys_execve / sys_fork /
-# sys_spawn* / clone(2) / PROT_EXEC / fdlopen / dlopen and closing over its
+# include one that does. Derived from cyrius 6.7.24's lib/ by scanning
+# each module (cyr_scan-stripped) for sys_execve / sys_fork / sys_spawn* /
+# clone(2) / PROT_EXEC / fdlopen / dlopen and closing over its
 # `include "lib/..."` lines; plus the network clients (net and its
 # includers) and cffi, which samvada has no use for.
+#
+# One module that belongs here is not: `io` includes mmap since cyrius
+# 6.7.19, and samvada's tests read their fixtures through it. So mmap's fns
+# are in every build whatever this list says, and MEMEXEC above, which
+# refuses each by name, is what keeps samvada from calling one.
 DENIED_STDLIB = frozenset("""
-    async async_agnos async_macos audit_walk callback dynlib fdlopen freelist mabda mmap pam patra
-    process process_agnos process_win regression regression_agnos sandhi sankoch sigil
+    args args_win async async_agnos async_macos audit_walk callback dynlib fdlopen freelist mabda mmap
+    niyama pam patra process process_agnos process_win regex regression regression_agnos sandhi sankoch sigil
     thread thread_agnos thread_local thread_macos thread_win tls tls_native vani ws_server yantra yukti
     cffi net http ws
 """.split())
@@ -225,6 +261,24 @@ def _first_arg(code, k):
             return code[k + 1:j]
     return None
 
+
+def _fn_bodies(code):
+    """[(open, close)] of every fn body's braces, closures included. A body
+    whose closing brace is not found runs to the end of the text."""
+    out = []
+    for m in FN_PARAMS.finditer(code):
+        e = _close(code, m.end() - 1)
+        k = code.find("{", e) if e > 0 else -1
+        if k > 0 and ";" not in code[e:k]:
+            c = _close(code, k, "{", "}")
+            out.append((k, c if c > 0 else len(code)))
+    return out
+
+
+# What may stand between two string literals cycc (6.7.19) joins into one:
+# exactly one `+`, and blanks or comments (blanked in `code`) around it.
+# Directive lines are blanked too, so a run crosses an `#ifdef` unseen.
+JOIN = re.compile(r'\s*\+\s*')
 
 SIMPLE_CYR = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", '"': '"', "'": "'",
               "a": "\a", "b": "\b", "f": "\f", "v": "\v", "\n": "\n"}
@@ -457,13 +511,22 @@ def scan_text(path, src, stdlib, exists=None):
             body = code[k:e if e > 0 else len(code)]
             for s in SYS_ANY.finditer(body):
                 add(k + s.start(), f"declares {s.group(0)} as {what} (a SYS_* name must be the stdlib's)")
-    for m in BUFFER.finditer(code):
-        size = m.group(2).strip()
-        v = cyr_int(size)
+    bodies = _fn_bodies(code)
+    sizes = [(m.start(), m.group(2), 1 if any(a < m.start() < b for a, b in bodies) else 8)
+             for m in BUFFER.finditer(code)]
+    for m in BUFFER_TYPED.finditer(code):
+        el = m.group(2)
+        width = 8 if el.startswith("*") else ELEMENT_BYTES.get(el)
+        if width is None:
+            add(m.start(), f"static buffer of {el!r}, an element the scan cannot size")
+        else:
+            sizes.append((m.start(), m.group(3), width))
+    for pos, size, width in sizes:
+        v = cyr_int(size.strip())
         if v is None:
-            add(m.start(), f"static buffer size {size!r} is not a Cyrius integer literal")
-        elif v >= BUFFER_MAX:
-            add(m.start(), f"static buffer of {v} bytes")
+            add(pos, f"static buffer size {size.strip()!r} is not a Cyrius integer literal")
+        elif v * width >= BUFFER_MAX:
+            add(pos, f"static buffer of {v * width} bytes")
     seen = set()
     for ln, word in cyr_scan.directives(src):
         if word in CYR_DIRECTIVES_REFUSED:
@@ -487,14 +550,18 @@ def scan_text(path, src, stdlib, exists=None):
         why = include_problem(inc, stdlib, exists)
         if why:
             add(m.start(), f"include {inc!r}: {why}")
+    run, end = "", None                              # literals joined by `+` so far, and where they stop
     for s, e, raw in strings:
         body = src[s + 1:e - 1] if e - s >= 2 and src[e - 1] == '"' else src[s + 1:e]
         try:
             v = body if raw else cyr_unescape(body)
         except ValueError as x:
             add(s, f"string literal cycc would refuse ({x})")
+            end = None
             continue
-        p = system_path(v)
+        joined = end is not None and JOIN.fullmatch(code[end:s])
+        run, end = (run if joined else "") + v, e
+        p = system_path(run)                         # which judges the piece too: the run ends with it
         if p is not None:
             add(s, f"string literal reaches {p}")
     return hits
@@ -767,6 +834,7 @@ def self_test():
         ("a.cyr", "fn f() { return syscall<i64>(59, 0); }", "syscall<i64>( — not a direct call"),
         ("a.cyr", "fn f() { return syscall(0X3B, 0); }", "syscall(0X3B — not a Cyrius literal"),
         ("a.cyr", "fn f() { return syscall(1, 1, \"x\", 1); }", "syscall(1 — write, not on the list"),
+        ("a.cyr", "fn f() { return syscall(228, 1, p); }", "syscall(228 — clock_gettime, the stdlib's since 6.7.22"),
         ("a.cyr", "fn f() { return syscall(SYS_WRITE, 1, \"x\", 1); }", "syscall(SYS_WRITE — not on the list"),
         ("a.cyr", "fn f() { var code = syscall(SYS_MMAP, 0, 4096, 7, 34, 0 - 1, 0); store8(code, 0xC3); "
                   "return fncall0(code); }", "the finding's RWX mmap + fncall0"),
@@ -777,6 +845,11 @@ def self_test():
         ("a.cyr", "fn f() { var p = &sys_pkey_mprotect; return p; }", "&sys_pkey_mprotect"),
         ("a.cyr", "fn f() { return wrap(SYS_MPROTECT, p); }", "SYS_MPROTECT outside syscall("),
         ("a.cyr", "fn f() { return sys_process_vm_writev(1, 0, 0, 0, 0, 0); }", "sys_process_vm_writev"),
+        ("a.cyr", "fn f() { var p = mmap_anon(4096); return p; }", "lib/mmap.cyr's mmap_anon("),
+        ("a.cyr", "fn f() { return cyr_mprotect(p, 4096, 5); }", "its cyr_mprotect("),
+        ("a.cyr", "fn f() { return cyr_mmap(0, 4096, 7, 34, 0 - 1, 0); }", "its cyr_mmap("),
+        ("a.cyr", "fn f() { return cyr_munmap(p, 4096); }", "its cyr_munmap("),
+        ("a.cyr", "fn f() { return fncall2(&mmap_file_rw, 3, 4096); }", "its &mmap_file_rw, no call"),
         ("a.cyr", "fn f() { asm { 0x48; 0xC7; 0xC0; 0x3B; 0x00; 0x00; 0x00; 0x0F; 0x05; } return 0; }",
          "an asm block"),
         ("a.cyr", "var SYS_FOO = 59;\nfn f() { return syscall(SYS_FOO, 0); }", "var SYS_FOO = 59"),
@@ -795,6 +868,24 @@ def self_test():
         ("a.cyr", "var c[6_5536];", "var c[6_5536] — separator"),
         ("a.cyr", "var d[065536];", "var d[065536] — leading zero is decimal"),
         ("a.cyr", "var e[N];", "var e[N] — not a literal"),
+        ("a.cyr", "var g[8192];", "a module-scope var g[8192] — 65536 bytes"),
+        ("a.cyr", "fn f() { return 0; }\nvar g[8192];", "the same after a fn"),
+        ("a.cyr", "var h: i64[8192];", "var h: i64[8192]"),
+        ("a.cyr", "fn f() { var h: *u8[8192]; return 0; }", "a local array of 8192 pointers"),
+        ("a.cyr", "var h: u8[65536];", "var h: u8[65536]"),
+        ("a.cyr", "var h: u16[32768];", "var h: u16[32768]"),
+        ("a.cyr", "var h: u32[16384];", "var h: u32[16384]"),
+        ("a.cyr", "var h: bool[8192];", "var h: bool[8192], 8 bytes each"),
+        ("a.cyr", "var h: u128[4096];", "var h: u128[4096]"),
+        ("a.cyr", "var h: i8[65536];", "var h: i8[65536]"),
+        ("a.cyr", "var h: i16[32768];", "var h: i16[32768]"),
+        ("a.cyr", "var h: i32[16384];", "var h: i32[16384]"),
+        ("a.cyr", "var h: f32[16384];", "var h: f32[16384]"),
+        ("a.cyr", "var h: u64[8192];", "var h: u64[8192]"),
+        ("a.cyr", "var h: f64[8192];", "var h: f64[8192]"),
+        ("a.cyr", "var h: cstring[8192];", "var h: cstring[8192]"),
+        ("a.cyr", "struct S { d: u8[65536]; }", "an array field"),
+        ("a.cyr", "var h: S[4];", "an array of a type the scan cannot size"),
         # scope: includes, #ref, #define
         ("a.cyr", 'include "src/helpers.inc"', "include of a file the scan does not lex"),
         ("a.cyr", 'include "/abs/x.cyr"', "absolute include"),
@@ -834,6 +925,10 @@ def self_test():
         ("a.cyr", 'fn f() { return "/usr/bin/busctl"; }', '"/usr/bin/busctl" — every suffix is judged, on purpose'),
         ("a.cyr", r'fn f() { return "/tmp\0/etc/x"; }', r'"/tmp\0/etc/x" — past a NUL'),
         ("a.cyr", r'fn f() { return "/q\/etc"; }', "an escape cycc refuses"),
+        ("a.cyr", 'fn f() { return "/e" + "tc/passwd"; }', '"/e" + "tc/passwd" — one literal to cycc'),
+        ("a.cyr", 'fn f() { return "/e"  # why\n    +\n    "tc/passwd"; }', "the same across a comment and lines"),
+        ("a.cyr", 'fn f() { return "/" + "s" + "bin/x"; }', "three pieces"),
+        ("a.cyr", 'fn f() { return "/etc/" + "x"; }', "a piece that reaches /etc alone"),
         # C
         ("a.c", 'int f(void) { return execvpe("x", 0, 0); }', "execvpe("),
         ("a.c", 'int f(void) { return posix_spawnp(0, "x", 0, 0, 0, 0); }', "posix_spawnp("),
@@ -883,7 +978,15 @@ def self_test():
         ("a.cyr", 'fn f() { var t = "/run/dbus/system_bus_socket"; return t; }', "the real socket path"),
         ("a.cyr", 'fn f() { var t = "/dev/null"; var u = "/org/freedesktop/login1/session/_31"; return t; }',
          "test and dbus object paths"),
-        ("a.cyr", 'fn f() { var b[8192]; return syscall(228, 1, b); }', "8192 bytes, syscall 228"),
+        ("a.cyr", 'fn f() { var b[8192]; return b; }', "a local of 8192 bytes"),
+        ("a.cyr", 'var g[8191]; var h: i64[8191]; var k: u8[65535]; var m: u16[32767]; var n: u32[16383]; struct S { d: u8[64]; }',
+         "module-scope and typed buffers under the cap"),
+        ("a.cyr", 'var a: i8[65535]; var b: i16[32767]; var c: i32[16383]; var d: f32[16383]; var e: u64[8191];'
+                  ' var f: f64[8191]; var g: cstring[8191]; var h: bool[8191]; var i: u128[4095];',
+         "one element under the cap, each other type"),
+        ("a.cyr", 'fn f(x: i64): i64 { var s = x; return s[0]; }', "a typed parameter and a subscript"),
+        ("a.cyr", 'fn f() { return "/org/" + "freedesktop"; }', "a harmless join"),
+        ("a.cyr", 'fn f() { g("/e", "tc/x"); return ("/e") + "tc/x"; }', "two literals cycc does not join"),
         ("a.cyr", 'fn f() { var b[65535]; var c[0xFFFF]; var d[6_4]; return 0; }', "buffers under the cap"),
         ("a.cyr", 'fn f() { return syscall(SYS_FCNTL, 3, 1, 0); }', "syscall(SYS_FCNTL"),
         ("a.cyr", 'fn f() { syscall(60, 0); syscall(48, 0, 2); syscall(0x3c, 0); syscall(SYS_EXIT, 0); return 0; }',
@@ -941,7 +1044,7 @@ def self_test():
     return int(bad)
 
 
-GOOD_CYML = ('[package]\nname = "t"\ncyrius = "6.7.18"\n\n[build]\nentry = "src/ok.cyr"\n'
+GOOD_CYML = ('[package]\nname = "t"\ncyrius = "6.7.24"\n\n[build]\nentry = "src/ok.cyr"\n'
              'test = "src/ok.cyr"\noutput = "t"\n\n[lib]\nmodules = [\n    "src/ok.cyr", # c\n    "src/b.cyr",\n]\n\n'
              '[deps]\nstdlib = ["syscalls", "string"]\n')
 GOOD_ALLOWED = "# the frozen list\nsyscalls   the wrappers\nstring     strings\n"

@@ -194,15 +194,15 @@ fn test_failed_init_does_not_latch_ebusy() {
 
 # ---- version triple ----
 fn test_samvada_version() {
-    test_group("v1.1.2 packed triple");
+    test_group("v1.1.3 packed triple");
     # Bumps lock-step with VERSION. Component asserts catch the
     # bit-shift reorder bug.
-    assert_eq(samvada_version(), (1 << 16) | (1 << 8) | 2,
-      "v1.1.2 packed triple");
+    assert_eq(samvada_version(), (1 << 16) | (1 << 8) | 3,
+      "v1.1.3 packed triple");
     var v = samvada_version();
     assert_eq((v >> 16) & 0xFF, 1, "major");
     assert_eq((v >> 8)  & 0xFF, 1, "minor");
-    assert_eq(v         & 0xFF, 2, "patch");
+    assert_eq(v         & 0xFF, 3, "patch");
     return 0;
 }
 
@@ -332,6 +332,50 @@ fn mock_reset() {
     _mock_tctl_rc     = 0;
     _mock_rel_rc      = 1;
     samvada_release();
+    return 0;
+}
+
+# ---- the heap is the consumer's (1.1.3) ----
+# samvada keeps nothing in it. A consumer can put every allocation of a
+# library it calls into a scope (alloc_push, cyrius 6.7.19) and take the
+# scope's memory back. Through 1.1.2 the first init allocated the session
+# path, the out scratch and the held-device table there, and samvada went
+# on using them: the held table then answered from whatever the consumer
+# wrote next, so a device it held could be taken again and its release
+# dropped nothing.
+#
+# This runs FIRST in main(): a block cached by an earlier test would be
+# outside the scope, and the test would prove nothing.
+fn test_state_outlives_an_allocation_scope() {
+    test_group("the public layer keeps nothing in the consumer's allocation scope");
+    var t = mock_table_new();                  # the consumer's own table: outside
+    mock_reset();
+    var al = arena_allocator(65536);
+    assert(al != 0, "an arena for the scope");
+    assert_eq(alloc_push(al), 0, "the consumer opens the scope");
+    assert_eq(samvada_init(t), 0, "init inside it");
+    assert_eq(samvada_session_take_device(226, 1), 7, "and a device taken");
+    assert_eq(alloc_scope_used(), 0, "THE PIN: neither allocated a byte");
+    assert_eq(alloc_pop(), 0, "the consumer closes the scope");
+
+    # Take the memory back and write over all of it.
+    reset_via(al);
+    alloc_push(al);
+    var p = alloc(60000);
+    alloc_pop();
+    assert(p != 0, "the consumer reuses the arena");
+    var i = 0;
+    while (i < 60000) { store8(p + i, 0x5A); i = i + 1; }
+
+    assert_eq(samvada_session_take_device(226, 1), -22, "THE PIN: the device is still known to be held");
+    assert_eq(_mock_calls_take, 1, "so logind is not asked twice");
+    assert_eq(samvada_session_release_device(226, 1), 0, "it is released");
+    assert_eq(_mock_calls_rctl, 1, "as the last one: control goes back");
+    samvada_release();
+    var clean = 1;
+    i = 0;
+    while (i < 60000) { if (load8(p + i) != 0x5A) { clean = 0; } i = i + 1; }
+    assert_eq(clean, 1, "THE PIN: and samvada wrote nothing into the consumer's memory");
     return 0;
 }
 
@@ -571,8 +615,8 @@ fn test_release_drops_control_and_closes() {
     # LOW-5: the scratch must not retain the (now dangling) bus pointer.
     # Checked on the scratch itself (1.1.2): the pump's -22 below says only
     # that the table was cleared, and passed with the wipe deleted.
-    assert_eq(load64(_samvada_outs + 0), 0, "the out scratch (last bus pointer, then fd) is wiped");
-    assert_eq(load64(_samvada_sess + 0), 0, "and so is the session path");
+    assert_eq(load64(&_samvada_outs + 0), 0, "the out scratch (last bus pointer, then fd) is wiped");
+    assert_eq(load64(&_samvada_sess + 0), 0, "and so is the session path");
     assert_eq(samvada_pump_signals(), -22, "API disarmed after release");
     # Idempotent: a second release must not re-dispatch.
     assert_eq(samvada_release(), 0, "second release ok");
@@ -876,6 +920,7 @@ fn test_smoke() {
 
 fn main() {
     alloc_init();
+    test_state_outlives_an_allocation_scope();     # first: see the test
     test_smoke();
     test_ffi_slot_offsets();
     test_ffi_backend_kinds();

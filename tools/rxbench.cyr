@@ -7,8 +7,9 @@
 # Run from the repo root:
 #   cyrius build tools/rxbench.cyr build/rxbench && ./build/rxbench
 # For a comparison, build the same file against another tree's src/ (the
-# internal API it uses is unchanged since 1.1.1). docs/benchmarks.md Run 10
-# has the 1.1.1 → 1.1.2 numbers; the four CPU baselines are tests/samvada.bcyr.
+# internal API it uses is unchanged since 1.1.1; its clock needs cyrius
+# 6.7.22), or each tree's own copy. docs/benchmarks.md Runs 10 and 11 have
+# the numbers so far; the four CPU baselines are tests/samvada.bcyr.
 include "src/lib.cyr"
 include "src/dbus_sys.cyr"
 include "src/dbus_frame.cyr"
@@ -18,12 +19,7 @@ include "src/dbus_marshal.cyr"
 include "src/dbus_unmarshal.cyr"
 include "src/dbus_session.cyr"
 
-var _ts = 0;
-fn now_ns() {
-    if (_ts == 0) { _ts = alloc(16); }
-    syscall(228, 1, _ts);
-    return load64(_ts) * 1000000000 + load64(_ts + 8);
-}
+fn now_ns() { return sys_clock_monotonic_ns(); }
 
 fn pair() {
     var p = alloc(8);

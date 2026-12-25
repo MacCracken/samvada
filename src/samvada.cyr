@@ -33,8 +33,9 @@
 # AND the uninitialized-var rejection.
 var _samvada_table = 0;
 var _samvada_bus   = 0;
-var _samvada_sess  = 0;     # heap ptr to NUL-terminated session path
-var _samvada_outs  = 0;     # heap ptr to 16-byte (fd_out, active_out) scratch
+# Static arrays, not alloc() blocks (1.1.3): see dbus_sys.cyr's scratch.
+var _samvada_sess[64];      # the NUL-terminated session path: _SAMVADA_SESS_BUFLEN bytes
+var _samvada_outs[2];       # 16-byte (fd_out, active_out) scratch
 # Session control is acquired LAZILY, on the first successful device take —
 # never at init. logind's TakeControl runs session_prepare_vt(), which on any
 # session with vtnr >= 1 does KDSKBMODE=K_OFF (keyboard off) and
@@ -51,23 +52,22 @@ var _samvada_control = 0;
 # device, decremented the count for a device it never counted — and when
 # the count reached 0 samvada dropped control, which revokes every device,
 # including the one the consumer was still drawing to.
-var _samvada_held  = 0;     # heap: (major << 32) | minor, one word each
+var _samvada_held[256];     # (major << 32) | minor, one word for each of _samvada_held_cap()
 var _samvada_heldn = 0;
 
 # Sized to fit any logind session path (`/org/freedesktop/login1/session/_NN`
 # is ~46 chars; 512 leaves headroom for any future scheme).
 var _SAMVADA_SESS_BUFLEN = 512;
-var _SAMVADA_OUTS_BUFLEN = 16;
 
 # A compositor holds a DRM node and its input devices; 256 is far past
-# any seat, and a fixed table is the only kind alloc() does not leak.
+# any seat.
 fn _samvada_held_cap() { return 256; }
 
 # Version triple packed into a u32 (major << 16 | minor << 8 | patch).
 # Bumps lock-step with VERSION; consumers can do
 # `if (samvada_version() < ((1<<16)|(0<<8)|0)) { ... }` for gates.
 public fn samvada_version() {
-    return (1 << 16) | (1 << 8) | 2;
+    return (1 << 16) | (1 << 8) | 3;
 }
 
 # ---- private helpers ----
@@ -95,7 +95,7 @@ fn _samvada_held_find(major, minor) {
     var key = (major << 32) | minor;
     var i = 0;
     while (i < _samvada_heldn) {
-        if (load64(_samvada_held + i * 8) == key) { return i; }
+        if (load64(&_samvada_held + i * 8) == key) { return i; }
         i = i + 1;
     }
     return (0 - 1);
@@ -103,7 +103,7 @@ fn _samvada_held_find(major, minor) {
 
 fn _samvada_held_add(major, minor) {
     if (_samvada_heldn >= _samvada_held_cap()) { return -24; }
-    store64(_samvada_held + _samvada_heldn * 8, (major << 32) | minor);
+    store64(&_samvada_held + _samvada_heldn * 8, (major << 32) | minor);
     _samvada_heldn = _samvada_heldn + 1;
     return 0;
 }
@@ -112,7 +112,7 @@ fn _samvada_held_del(i) {
     if (i < 0) { return 0; }
     if (i >= _samvada_heldn) { return 0; }
     var last = _samvada_heldn - 1;
-    store64(_samvada_held + i * 8, load64(_samvada_held + last * 8));
+    store64(&_samvada_held + i * 8, load64(&_samvada_held + last * 8));
     _samvada_heldn = last;
     return 0;
 }
@@ -150,34 +150,19 @@ public fn samvada_init(table) {
     if (k_ok == 0) { return -22; }
     _samvada_table = table;
 
-    # Allocate scratch buffers on first init only; subsequent
-    # init-after-release reuses them (the bump allocator never
-    # frees, so re-allocating would leak the previous bytes).
-    if (_samvada_sess == 0) {
-        _samvada_sess = alloc(_SAMVADA_SESS_BUFLEN);
-        if (_samvada_sess == 0) { samvada_release(); return -12; }   # -ENOMEM
-    }
-    if (_samvada_outs == 0) {
-        _samvada_outs = alloc(_SAMVADA_OUTS_BUFLEN);
-        if (_samvada_outs == 0) { samvada_release(); return -12; }
-    }
-    if (_samvada_held == 0) {
-        _samvada_held = alloc(_samvada_held_cap() * 8);
-        if (_samvada_held == 0) { samvada_release(); return -12; }
-    }
     _samvada_heldn = 0;
     # Zero the scratch on every init so stale data from a previous
     # cycle never leaks into a successful read.
     var i = 0;
-    while (i < _SAMVADA_SESS_BUFLEN) { store64(_samvada_sess + i, 0); i = i + 8; }
-    store64(_samvada_outs + 0, 0);
-    store64(_samvada_outs + 8, 0);
+    while (i < _SAMVADA_SESS_BUFLEN) { store64(&_samvada_sess + i, 0); i = i + 8; }
+    store64(&_samvada_outs + 0, 0);
+    store64(&_samvada_outs + 8, 0);
 
     # Open the system bus. The C wrapper writes the bus pointer
     # into the address we hand it.
     var bus_slot = _samvada_slot(samvada_slot_open_system_bus());
     if (bus_slot == 0) { samvada_release(); return -38; }   # -ENOSYS
-    var bus_out = _samvada_outs;          # reuse 8 bytes of scratch
+    var bus_out = &_samvada_outs;         # reuse 8 bytes of scratch
     store64(bus_out, 0);
     var rc = fncall1(bus_slot, bus_out);
     if (rc < 0) { samvada_release(); return rc; }
@@ -193,7 +178,7 @@ public fn samvada_init(table) {
     # releasing left an open sd_bus AND an armed public API.
     if (sp_slot == 0) { samvada_release(); return -38; }
     var pid = sys_getpid();
-    rc = fncall4(sp_slot, _samvada_bus, pid, _samvada_sess,
+    rc = fncall4(sp_slot, _samvada_bus, pid, &_samvada_sess,
       _SAMVADA_SESS_BUFLEN);
     if (rc < 0) { samvada_release(); return rc; }
 
@@ -226,7 +211,7 @@ public fn samvada_init(table) {
 fn _samvada_take_control() {
     var tc_slot = _samvada_slot(samvada_slot_take_control());
     if (tc_slot == 0) { return -38; }
-    var rc = fncall2(tc_slot, _samvada_bus, _samvada_sess);
+    var rc = fncall2(tc_slot, _samvada_bus, &_samvada_sess);
     if (rc == -110) {
         if (_samvada_control == 0) { _samvada_control = 2; }
         return rc;
@@ -261,7 +246,7 @@ fn _samvada_drop_control(closing) {
     }
     var rc_slot = _samvada_slot(samvada_slot_release_control());
     var rc = 0;
-    if (rc_slot != 0) { rc = fncall2(rc_slot, _samvada_bus, _samvada_sess); }
+    if (rc_slot != 0) { rc = fncall2(rc_slot, _samvada_bus, &_samvada_sess); }
     if (rc >= 0) {
         _samvada_control = 0;
         return 0;
@@ -310,13 +295,13 @@ public fn samvada_session_take_device(major, minor) {
     # 16-byte scratch: [+0] fd_out (i32), [+8] active_out (i32).
     # store64 the whole word; the C side writes only the low 32
     # bits, so high half stays zero.
-    store64(_samvada_outs + 0, 0);
-    store64(_samvada_outs + 8, 0);
+    store64(&_samvada_outs + 0, 0);
+    store64(&_samvada_outs + 8, 0);
 
-    var rc = fncall6(slot, _samvada_bus, _samvada_sess,
+    var rc = fncall6(slot, _samvada_bus, &_samvada_sess,
       major, minor,
-      _samvada_outs + 0, _samvada_outs + 8);
-    var fd = load64(_samvada_outs + 0) & 0xFFFFFFFF;
+      &_samvada_outs + 0, &_samvada_outs + 8);
+    var fd = load64(&_samvada_outs + 0) & 0xFFFFFFFF;
     # Sign-extend the i32 fd back to a Cyrius-native int, so a negative
     # can never read as a huge positive descriptor.
     if ((fd & 0x80000000) != 0) { fd = fd - 0x100000000; }
@@ -360,7 +345,7 @@ public fn samvada_session_take_device(major, minor) {
     }
     if (_samvada_bus_failed(rc) == 0) {
         var rd = _samvada_slot(samvada_slot_release_device());
-        if (rd != 0) { fncall4(rd, _samvada_bus, _samvada_sess, major, minor); }
+        if (rd != 0) { fncall4(rd, _samvada_bus, &_samvada_sess, major, minor); }
     }
     return rc;
 }
@@ -391,7 +376,7 @@ public fn samvada_session_release_device(major, minor) {
     # sd_bus_call_method returns 1 on success; the documented contract here
     # is `0 | -err`. The C wrapper normalises too — this is the belt to its
     # braces, and it also covers a PURE_CYRIUS backend (0.5.1, audit MED-4).
-    var rc = fncall4(slot, _samvada_bus, _samvada_sess, major, minor);
+    var rc = fncall4(slot, _samvada_bus, &_samvada_sess, major, minor);
     _samvada_held_del(_samvada_held_find(major, minor));
     # Once the consumer has given every device back, give session control
     # back too — logind runs session_restore_vt(), so the console and
@@ -417,7 +402,7 @@ public fn samvada_pump_signals() {
 
 # Close the bus and clear module state. Idempotent — safe to call
 # on a partially-initialized samvada (e.g. after samvada_init returned
-# an error). Buffers are not freed (bump allocator).
+# an error).
 public fn samvada_release() {
     if (_samvada_bus != 0) {
         # Drop session control before closing, so logind restores the VT
@@ -431,14 +416,13 @@ public fn samvada_release() {
     # Zero the scratch. Closes LOW-2 from the 2026-05-01 review: _samvada_outs
     # held a raw sd_bus* that is DANGLING once close_bus has run, and
     # _samvada_sess held the session path. Neither should survive release
-    # (0.5.1, audit LOW-5).
-    if (_samvada_outs != 0) {
-        store64(_samvada_outs + 0, 0);
-        store64(_samvada_outs + 8, 0);
-    }
-    if (_samvada_sess != 0) {
+    # (0.5.1, audit LOW-5). Without a table nothing wrote them since the
+    # last wipe.
+    if (_samvada_table != 0) {
+        store64(&_samvada_outs + 0, 0);
+        store64(&_samvada_outs + 8, 0);
         var i = 0;
-        while (i < _SAMVADA_SESS_BUFLEN) { store64(_samvada_sess + i, 0); i = i + 8; }
+        while (i < _SAMVADA_SESS_BUFLEN) { store64(&_samvada_sess + i, 0); i = i + 8; }
     }
     _samvada_control = 0;
     _samvada_heldn = 0;

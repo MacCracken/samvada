@@ -32,8 +32,9 @@ cycc compiles — and "more" is not safe when it includes a quote: `#io("fd")
 see "` or `#note: the "` opened a string in this lexer that ran over the
 following lines, while cycc compiled them. A public fn hidden that way
 passed surface, boundary and security with a consumer calling it. The
-Cyrius `#` rule is now cycc 6.7.18's, copied from its source (lex/attr.cyr
-LEXATTRWORD and lex/pp/pass.cyr), not approximated:
+Cyrius `#` rule is now cycc's own, copied from its source at 6.7.18
+(lex/attr.cyr LEXATTRWORD and lex/pp/pass.cyr), not approximated; read
+again at 6.7.24, where it is the same:
 
   `#` + one of the ten ATTRIBUTE words (assert regalloc deprecated must_use
       pure io alloc naked inline pe_import), ending at a blank, CR, LF or
@@ -87,7 +88,7 @@ TOP_DECL = re.compile(r'(?<![A-Za-z0-9_])(' + PUB + r'\s+)?(fn|var|const|enum|st
 MARKER = re.compile(r'^[ \t]*private[ \t]*;?[ \t]*$', re.M)
 ENUM_TOKEN = re.compile(r'(?<![A-Za-z0-9_])enum(?![A-Za-z0-9_])')
 
-# cycc 6.7.18 src/frontend/lex/attr.cyr, LEXATTRWORD: the ten `#` attribute
+# cycc 6.7.24 src/frontend/lex/attr.cyr, LEXATTRWORD: the ten `#` attribute
 # words, in its order, with `ap` — whether `(` may end the word.
 ATTR_WORDS = (("assert", True), ("regalloc", False), ("deprecated", True), ("must_use", False),
               ("pure", False), ("io", False), ("alloc", False), ("naked", False),

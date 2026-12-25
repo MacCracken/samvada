@@ -98,7 +98,7 @@ cc build/samvada_main.o build/app.o build/launch.o \
 - Research before implementation — check vidya field notes / sibling repos for existing patterns
 - Build with `cyrius build`, never raw `cat file | cycc` — the manifest auto-resolves deps and prepends includes. **One exception**: emitting a relocatable `.o` for the consumer link, which has no `cyrius build` equivalent (there is no `--emit-object` flag) and requires the `object;` directive piped through `cycc` (plus `objcopy -L` symbol localization on a cyrius pin below 6.6.2). That path is documented in `docs/guides/consumer-link.md` and nowhere else
 - Source files only need project includes — stdlib auto-resolves from `cyrius.cyml`
-- Every buffer declaration is a contract: `var buf[N]` = N **bytes**, not N entries
+- Every buffer declaration is a contract: `var buf[N]` = N **bytes** in a fn, N 64-bit words at module scope
 - **Append-after-kind invariant** — `samvada_slot_kind` stays at offset 64 forever; new slots append after the existing tail so v0 callers reading a v(N+1) table never misread a fnptr as the kind word
 - **C wrappers stay ≤6 args** so dispatch is `fncall6`-safe across x86_64 SysV + aarch64 (cyrius's 6-arg fncall convention)
 - **A handed-out fd's lifetime is independent of the message** — the shim duplicates with `F_DUPFD_CLOEXEC` (minimum 3) before the dbus message is unref'd; the native backend receives with `MSG_CMSG_CLOEXEC`, moves anything on 0..2 above stdio, and claims the descriptor out of its message's queue. No descriptor is ever handed out on 0..2
@@ -106,7 +106,7 @@ cc build/samvada_main.o build/app.o build/launch.o \
 - **The consumer bundle is private-by-default** — `src/visibility.cyr` leads `[lib] modules`, so a consumer can name only `public fn`s. A new public fn needs `public fn` **and** a `tools/public_surface.txt` row (both gates fail otherwise); never put the marker anywhere but first
 - **A descriptor belongs to the message whose bytes it arrived with** — every read is bounded to the head message (`dbus_frame_want` / `dbus_frame_prepare`, via `_dbs_recv`), and `dbus_frame_advance` closes every descriptor that message did not hand out. Never read past the head message, never consume one without `dbus_frame_advance`, and never attribute a descriptor by parsing the message (that is how 1.1.2's HIGH happened). `take_device` claims by the reply's `h` index and checks, by `statx`, that the descriptor **is** the device asked for
 - **The security scan allow-lists, it does not pattern-match** (1.1.2) — a new `syscall(` number or `SYS_*` name needs a row in `tools/security_scan.py`'s allow-list, a new stdlib module a row in `tools/stdlib_allowed.txt` (and modules that fork, exec, load code or map executable memory are refused by name), and `#define`, `enum` and `#derive` are refused in the bundle's sources. Grow the list in review; never loosen a check to make a finding go away
-- **No `alloc()` on a repeating path** — `alloc()` never frees and the consumer runs for days; scratch is allocated once and reused. The heap tests pin zero growth per call; a new call path gets one
+- **No `alloc()` in samvada** (1.1.3) — the heap is the consumer's: `alloc()` never frees, so a call on a repeating path is a leak, and a block kept from a one-time call is lost when the consumer resets the heap or the allocation scope it was made in (`alloc_push`, cyrius 6.7.19). Scratch is a module-scope array. `test_no_static_block_runs_into_the_next` lists each one with the bytes its module uses; it sees an overlap, not a word count that is one short where the compiler's padding takes up the word, so count the words. `samvada_ffi_alloc` stays, for the tests and benches. The heap tests pin zero growth per call; a new call path gets one
 - The C shim lives at the consumer's edge — samvada itself does not link libsystemd
 
 ## Rules (Hard Constraints)
@@ -154,7 +154,7 @@ cc build/samvada_main.o build/app.o build/launch.o \
 Per [first-party-standards § Security Hardening](https://github.com/MacCracken/agnosticos/blob/main/docs/development/applications/first-party-standards.md#security-hardening-new--required-before-every-release):
 
 1. **Input validation** — every fn accepting consumer-supplied data validates bounds, types, ranges (major/minor/pid)
-2. **Buffer safety** — every `var buf[N]` verified; N is **bytes**, max access < N, no adjacent-variable overflow
+2. **Buffer safety** — every `var buf[N]` verified; N is **bytes** in a fn, 64-bit words at module scope, max access inside it, no adjacent-variable overflow
 3. **Syscall review** — every `syscall(...)` validated: args checked, returns handled, error paths complete
 4. **Pointer validation** — no raw deref of consumer-supplied or libsystemd-returned pointers without bounds
 5. **No command injection** — samvada doesn't exec; CI rejects `sys_system` / raw execve / raw fork
@@ -198,10 +198,10 @@ Run as the last patch of the current minor (e.g. `0.2.5` before
 
 ## Cyrius Conventions
 
-- All struct fields are 8 bytes (`i64`), accessed via `load64` / `store64` with offset (Cyrius has struct types now; samvada uses none — offset-table-on-heap is canonical here)
-- Heap allocation via `alloc()` for long-lived data (FFI tables, scratch buffers); `alloc_init()` must run before any `alloc()`
+- Records are 8-byte words accessed via `load64` / `store64` with an offset (Cyrius has struct types now; samvada uses none)
+- Long-lived data (the FFI table, scratch buffers) is a static array, `var x[N]` at module scope, used through `&x` — the bare name is not its address. The tests allocate: `alloc_init()` must run before any `alloc()`
 - Enum-style constants via fns (`samvada_slot_*()` returning literals) — the bundle may hold no `enum`: its members would land in the consumer's scope, which `private` does not cover (`tools/surface_check.py` refuses one)
-- `var buf[N]` allocates N **bytes**, not entries — and inside fns it's STATIC data, not stack (consecutive calls share + clobber); use `alloc(N)` for per-call scratch
+- `var buf[N]` is N **bytes** inside a fn and N **64-bit words** (`N * 8` bytes) at module scope; `var buf: T[N]` is N elements of T in both. Inside a fn it is on the stack, one per call (measured on 6.6.13, 6.7.18 and 6.7.24); only an array too big for the frame (about 120 KB, by the cyrius guide) becomes static, with a warning
 - `var X;` (uninitialized) is rejected — always `var X = 0;`
 - Top-level `var X = expr` is evaluated in source order; a forward ref to a var whose initializer is not a constant silently reads 0 (gotcha; `cyrius lint` warns on a forward ref since cyrius 5.7.32, and CI fails on the warning)
 - `var name[N]` requires N to be a constant — an integer literal, a `const`, an enum constant, `sizeof` or a const fn call; a `var` as the size is rejected
@@ -219,7 +219,7 @@ Run as the last patch of the current minor (e.g. `0.2.5` before
 - Continuation lines inside a call get **2 spaces per open paren** (4 is also accepted) — `cyrfmt` enforces this from the 6.6.x line on, and a continuation wrapped at the statement indent is drift
 - `println(s)` is single-arg + newline; `print(s, len)` is two-arg explicit-length — there is **no** `print(s)` single-arg form
 - `print_num(n)` (string.cyr) and `fmt_int(n)` (fmt.cyr) print integers — interchangeable
-- **Never write a native aarch64 syscall number** under `#ifdef CYRIUS_ARCH_AARCH64` (or `#ifndef CYRIUS_ARCH_X86`, `#ifplat aarch64`, an arch `#else`) — ELF-aarch64 builds rewrite x86 numbers through a compat chain that matches a *number*, so a native one is a future silent wrong call. Use the stdlib's `sys_*` / `SYS_*`; where none exists, write the x86 number (`clock_gettime` = `228`, as `lib/chrono.cyr` does). `1000 + N` aliases exist only for natives a row already claims. CI's security job rejects any aarch64 region in `src/` / `tests/`
+- **Never write a native aarch64 syscall number** under `#ifdef CYRIUS_ARCH_AARCH64` (or `#ifndef CYRIUS_ARCH_X86`, `#ifplat aarch64`, an arch `#else`) — ELF-aarch64 builds rewrite x86 numbers through a compat chain that matches a *number*, so a native one is a future silent wrong call. Use the stdlib's `sys_*` / `SYS_*`; where none exists, write the x86 number (as the tests do for `shutdown`, `48`). `1000 + N` aliases exist only for natives a row already claims. CI's security job rejects any aarch64 region in `src/` / `tests/`
 
 ## CI / Release
 

@@ -6,8 +6,8 @@
 > The live-bus rows the v1.0 gate called for are in § Live-bus
 > rows: handshake latency and the idle signal-pump drain cost,
 > measured at 0.11.0 / 1.0.0. Still unmeasured: the `TakeDevice`
-> round-trip, which needs a seated session (the roadmap's CG
-> lane), and signal-pump throughput under a flood (no flood
+> round-trip, which needs a seated session (mabda has run one, and
+> timed nothing), and signal-pump throughput under a flood (no flood
 > generator exists). The HW-gated harness scaffold,
 > `tests/samvada_live.bcyr` (added 0.4.0), SKIPs on any build
 > without a libsystemd-backed table + a running dbus/logind.
@@ -61,13 +61,13 @@ is not in `[deps].stdlib`, so `cyrius deps` does not vendor it into
 
 ## Run history
 
-| | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Run 6 | Run 7 | Run 8 | Run 9 | Run 10 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| **Date (UTC)** | `2026-05-01T21:47:19Z` | `2026-05-01T21:58:21Z` | `2026-06-02T22:52:43Z` | `2026-09-09T15:42:03Z` | `2026-09-09T17:58:00Z` | `2026-09-09T19:40:00Z` | `2026-10-29T00:54:07Z` | `2026-10-29T06:02:55Z` | `2026-10-29T07:42:00Z` | `2026-10-29T17:55:14Z` |
-| **Commit** | `4c7ada9` | (`0.2.2` release commit) | (`0.3.0` release commit) | (`0.5.0` release commit) | (`0.5.1` release commit) | (`0.5.2` release commit) | (`1.0.2` release commit) | (`1.1.0` release commit) | (`1.1.1` release commit) | (`1.1.2` release commit) |
-| **samvada** | `0.2.1` | `0.2.2` | `0.3.0` | `0.5.0` | `0.5.1` | `0.5.2` | `1.0.2` | `1.1.0` | `1.1.1` | `1.1.2` |
-| **Toolchain** | `cyrius 5.7.48` | `cyrius 5.7.48` | `cyrius 6.0.40` | `cyrius 6.6.1` | `cyrius 6.6.1` | `cyrius 6.6.2` | `cyrius 6.6.20` | `cyrius 6.7.18` | `cyrius 6.7.18` | `cyrius 6.7.18` |
-| **Host** | `Linux 7.0.2-arch1-1 x86_64`, AMD Ryzen 7 5800H (16T) | same | `Linux 7.0.10-arch1-1 x86_64`, same CPU | `Linux 7.2.3-arch1-3 x86_64`, same CPU | same as Run 4 | same as Run 4 | `Linux 7.2.11-arch1-1 x86_64`, same CPU | same as Run 7 | same as Run 7 | same as Run 7 |
+| | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Run 6 | Run 7 | Run 8 | Run 9 | Run 10 | Run 11 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| **Date (UTC)** | `2026-05-01T21:47:19Z` | `2026-05-01T21:58:21Z` | `2026-06-02T22:52:43Z` | `2026-09-09T15:42:03Z` | `2026-09-09T17:58:00Z` | `2026-09-09T19:40:00Z` | `2026-10-29T00:54:07Z` | `2026-10-29T06:02:55Z` | `2026-10-29T07:42:00Z` | `2026-10-29T17:55:14Z` | `2026-12-25T14:58:29Z` |
+| **Commit** | `4c7ada9` | (`0.2.2` release commit) | (`0.3.0` release commit) | (`0.5.0` release commit) | (`0.5.1` release commit) | (`0.5.2` release commit) | (`1.0.2` release commit) | (`1.1.0` release commit) | (`1.1.1` release commit) | (`1.1.2` release commit) | (`1.1.3` release commit) |
+| **samvada** | `0.2.1` | `0.2.2` | `0.3.0` | `0.5.0` | `0.5.1` | `0.5.2` | `1.0.2` | `1.1.0` | `1.1.1` | `1.1.2` | `1.1.3` |
+| **Toolchain** | `cyrius 5.7.48` | `cyrius 5.7.48` | `cyrius 6.0.40` | `cyrius 6.6.1` | `cyrius 6.6.1` | `cyrius 6.6.2` | `cyrius 6.6.20` | `cyrius 6.7.18` | `cyrius 6.7.18` | `cyrius 6.7.18` | `cyrius 6.7.24` |
+| **Host** | `Linux 7.0.2-arch1-1 x86_64`, AMD Ryzen 7 5800H (16T) | same | `Linux 7.0.10-arch1-1 x86_64`, same CPU | `Linux 7.2.3-arch1-3 x86_64`, same CPU | same as Run 4 | same as Run 4 | `Linux 7.2.11-arch1-1 x86_64`, same CPU | same as Run 7 | same as Run 7 | same as Run 7 | `Linux 7.3.9-arch1-1 x86_64`, same CPU, **heavily loaded** (see note) |
 
 > **Gap, stated rather than papered over.** `0.4.0` and `0.4.1`
 > shipped without appending a row, so there is no Run between
@@ -87,12 +87,12 @@ is not in `[deps].stdlib`, so `cyrius deps` does not vendor it into
 
 ### Results
 
-| Benchmark | `0.2.1` | `0.2.2` | `0.3.0` | `0.5.0` | `0.5.1` | `0.5.2` | `1.0.2` | `1.1.0` | `1.1.1` | `1.1.2` | Δ (0.3.0→0.5.0) | Δ (0.5.0→0.5.1) | Δ (0.5.1→0.5.2) | Δ (1.0.1→1.0.2, same day) | Δ (1.0.2→1.1.0, same day) | Δ (1.1.0→1.1.1, same day) | Δ (1.1.1→1.1.2, same day) |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `ffi_alloc` | 56 ns | 59 ns | 63 ns | 28 ns | 32 ns | 30 ns | 31 ns | 29 ns | 31 ns | 29 ns | **−55.6%** | **+14.3%** (expected — see note) | −2 ns (noise) | −1 ns (noise) | −1 ns (noise) | −1 ns (noise) | 0 ns |
-| `ffi_get_slot` | 9 ns | 11 ns | 11 ns | 9 ns | 9 ns | 8 ns | 9 ns | 8 ns | 9 ns | 8 ns | −18.2% | 0% | −1 ns (noise) | 0 ns | 0 ns | 0 ns | 0 ns |
-| `init_reject_null` | 6 ns | 7 ns | 7 ns | 6 ns | 6 ns | 5 ns | 5 ns | 5 ns | 5 ns | 5 ns | −14.3% | 0% | −1 ns (noise) | −1 ns (noise) | 0 ns | 0 ns | 0 ns |
-| `release_idempotent` | 6 ns | 6 ns | 7 ns | 6 ns | 6 ns | 7 ns | 6 ns | 6 ns | 7 ns | 6 ns | −14.3% | 0% | +1 ns (noise) | −1 ns (noise) | 0 ns | +1 ns (noise) | 0 ns |
+| Benchmark | `0.2.1` | `0.2.2` | `0.3.0` | `0.5.0` | `0.5.1` | `0.5.2` | `1.0.2` | `1.1.0` | `1.1.1` | `1.1.2` | `1.1.3` | Δ (0.3.0→0.5.0) | Δ (0.5.0→0.5.1) | Δ (0.5.1→0.5.2) | Δ (1.0.1→1.0.2, same day) | Δ (1.0.2→1.1.0, same day) | Δ (1.1.0→1.1.1, same day) | Δ (1.1.1→1.1.2, same day) | Δ (1.1.2→1.1.3, same hour) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `ffi_alloc` | 56 ns | 59 ns | 63 ns | 28 ns | 32 ns | 30 ns | 31 ns | 29 ns | 31 ns | 29 ns | 51 ns (loaded) | **−55.6%** | **+14.3%** (expected — see note) | −2 ns (noise) | −1 ns (noise) | −1 ns (noise) | −1 ns (noise) | 0 ns | 66 → 51 ns, the compiler's (see note) |
+| `ffi_get_slot` | 9 ns | 11 ns | 11 ns | 9 ns | 9 ns | 8 ns | 9 ns | 8 ns | 9 ns | 8 ns | 10 ns (loaded) | −18.2% | 0% | −1 ns (noise) | 0 ns | 0 ns | 0 ns | 0 ns | 15 → 10 ns, the compiler's |
+| `init_reject_null` | 6 ns | 7 ns | 7 ns | 6 ns | 6 ns | 5 ns | 5 ns | 5 ns | 5 ns | 5 ns | 8 ns (loaded) | −14.3% | 0% | −1 ns (noise) | −1 ns (noise) | 0 ns | 0 ns | 0 ns | 11 → 8 ns, the compiler's |
+| `release_idempotent` | 6 ns | 6 ns | 7 ns | 6 ns | 6 ns | 7 ns | 6 ns | 6 ns | 7 ns | 6 ns | 8 ns (loaded) | −14.3% | 0% | +1 ns (noise) | −1 ns (noise) | 0 ns | +1 ns (noise) | 0 ns | 13 → 8 ns, the compiler's |
 
 Notes:
 
@@ -254,6 +254,32 @@ Notes:
   of well over 100 µs, and the handful of signals logind sends per VT
   switch, the trade is the point of the release. The live-bus rows
   were not re-run: the handshake row includes `TakeControl`.
+- Run 11 (`1.1.3`) is a **toolchain move** (6.7.18 → 6.7.24) with
+  samvada's scratch moved from the heap to static arrays. The machine
+  was busy (load average about 60 on 16 threads), so these are not
+  comparable with the columns before them. What holds is the Δ: each
+  build under its own toolchain, run in turn for minutes, best run
+  against best run. To tell the compiler's share from samvada's, the
+  1.1.2 sources were also built with 6.7.24. (The first four rows are
+  391 and 194 rounds, the last three 488 and 227; a round is one run of
+  each build, and the two sittings are not comparable with each other.)
+
+  | | 1.1.2 on 6.7.18 | 1.1.3 on 6.7.24 | | 1.1.2 on 6.7.24 | 1.1.3 on 6.7.24 |
+  |---|---|---|---|---|---|
+  | `ffi_alloc` | 65.8 ns | 50.5 ns | | 55.3 ns | 54.0 ns |
+  | `ffi_get_slot` | 15.2 ns | 9.6 ns | | 10.4 ns | 9.8 ns |
+  | `init_reject_null` | 10.6 ns | 7.8 ns | | 7.5 ns | 7.7 ns |
+  | `release_idempotent` | 12.9 ns | 7.9 ns | | 9.0 ns | 8.0 ns |
+  | idle `pump_signals` | 1230 ns | 1068 ns | | 1177 ns | 1176 ns |
+  | draining small signals, per message | 3821 ns | 3200 ns | | 3579 ns | 3606 ns |
+  | a call whose reply is already waiting | 11.2 µs | 10.1 µs | | 11.0 µs | 11.0 µs |
+
+  Nothing got slower. The gain over 1.1.2 is the compiler's: with the
+  same compiler the receive path is level to within 1 %, and only
+  `release_idempotent` moves by more than a tenth (1 ns). The smoke
+  binary: default **104,688 B** (was 115,136), DCE **12,920 B** (was
+  20,928), the compiler's too — 1.1.2's sources on 6.7.24 come to
+  104,696 and 12,920 B.
 
 ## Live-bus rows — the v1.0 gate, FILLED (0.11.0 / 1.0.0)
 
@@ -303,11 +329,11 @@ consumer pays per frame if it pumps every frame, so ~2.1 µs at
 
 ### `TakeDevice` round-trip — STILL NOT MEASURED
 
-The third row this document has always named remains empty, and
-will until a seated session exists. Off a seat, `TakeDevice`
-returns `-13` (`AccessDenied`) from both backends without ever
-transferring a descriptor, so there is nothing to time. Tracked in
-the roadmap's CG lane.
+The third row this document has always named remains empty. Off a
+seat, `TakeDevice` returns `-13` (`AccessDenied`) from both backends
+without ever transferring a descriptor, so there is nothing to time.
+On a seat it works (roadmap § The seated run), but mabda's test does
+not time the call.
 
 ## When this doc graduates
 
@@ -319,8 +345,8 @@ drain-call cost are measured (§ Live-bus rows, 0.11.0 / 1.0.0); the
    round-trip against a real `dbus-broker` /
    `systemd-logind` (open bus + `GetSessionByPID`).
 2. **`TakeDevice` round-trip** — measured against a real DRM
-   card node, gated on the consumer (mabda) running the
-   logind dispatcher end-to-end.
+   card node, from a seated session. mabda's logind test takes a
+   card there; nothing has timed it.
 3. **Signal-pump throughput** — events drained per second
    under a synthetic `PauseDevice` / `ResumeDevice` flood.
 

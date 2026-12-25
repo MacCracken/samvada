@@ -5,7 +5,7 @@ description = "samvada — Cyrius dbus client for the AGNOS suite (logind / syst
 license = "GPL-3.0-only"
 repository = "https://github.com/MacCracken/samvada"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 # `cyrius build` builds the standalone smoke binary (src/main.cyr);
 # what consumers use is the `[lib]` bundle below, not this entry.

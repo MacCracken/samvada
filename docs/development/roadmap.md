@@ -1,6 +1,6 @@
 # samvada — roadmap
 
-**Where samvada is.** v1.1.2. It speaks dbus natively, in Cyrius,
+**Where samvada is.** v1.1.3. It speaks dbus natively, in Cyrius,
 over a raw unix socket — no libsystemd, no C shim, no
 `pkg-config`, nothing for a consumer to link. The native road
 (ADR-0003) and the audit lanes behind it are finished; what is left
@@ -28,6 +28,7 @@ test counts, layout, dep gaps — is in [`state.md`](state.md).
 | Toolchain minor — cyrius 6.6.20 → 6.7.18, CI on Ubuntu 26.04 | 1.1.0 | no native aarch64 syscall numbers left (stdlib names; CI-gated); consumer floor cyrius 6.6.5; every action at its latest major; took the 1.1.0 number the shim retirement had held |
 | A lane, closed — A-1, A-2, A-4, A-6 | 1.1.1 | sd-bus error parity; disconnect reported; stray reply fds closed; zero heap per call; 128 MiB cap; private-by-default bundle; reproducible `dist/`; tag signing left to the maintainer |
 | P(-1) pass | 1.1.2 | 1 HIGH (a bus peer could choose `TakeDevice`'s descriptor), 5 MEDIUM; descriptors attributed by stream position, reads bounded to one message; deadline-only calls; devices held by number; gates rebuilt on a comment-aware lexer, each with positive controls |
+| Toolchain patch — cyrius 6.7.18 → 6.7.24 | 1.1.3 | samvada keeps nothing on the consumer's heap, so an allocation scope or a heap reset no longer breaks it; the EINTR retries tested; three ways past the security scan closed, but for two shapes around `#ifdef` (§ Open); consumer floor cyrius 6.7.22 |
 
 ---
 
@@ -37,11 +38,12 @@ The one deliberately deferred item from N7. `deps/samvada_main.c`
 still ships as a fallback and as `tools/differential/`'s reference
 backend.
 
-**Gated on the CG lane below**, and that gate is real rather than
-ceremonial: deleting the shim removes both the fallback *and* the
-differential harness — which caught a genuine `pump_signals`
-defect at 0.11.0 — at the moment the native path is least proven
-in the field.
+**Its gate has cleared** (§ The seated run below): the native path has
+taken a real card on a seated session, which is what the shim was kept
+for. Not started. Deleting the shim also removes the differential
+harness, which caught a genuine `pump_signals` defect at 0.11.0, so
+run the seated check on the release before it: 1.1.3 has had only the
+unseated one.
 
 Consumers lose nothing by waiting: `samvada_native_init()` already
 gives a zero-libsystemd build today. What 1.2.0 buys is the
@@ -61,30 +63,29 @@ tidiness of a native-only tree.
 
 ---
 
-## The CG lane (consumer green) — externally gated
+## The seated run
 
-Still open. It gated the 1.0.0 tag, expired per its own clause,
-and now gates 1.2.0 (it gated 1.1.0 until that number went to the
-toolchain minor).
+The CG lane ("consumer green"), which gated 1.0.0, then 1.1.0, then
+1.2.0, asked for mabda's live-bus test from a seated session and a
+`TakeDevice` that returns a real descriptor. Both have happened, from a
+text console with the display manager stopped. The test is mabda's
+`programs/native_present_logind_e2e.cyr`, built `-D MABDA_LOGIND`,
+which uses `samvada_native_init` and no shim. It takes the DRM card
+from logind, checks that it holds DRM master, presents 120 frames,
+gives the card back, takes it again and presents 30 more.
 
-- **CG-1** — mabda's live-bus e2e from a seated session.
-- **CG-2** — a `TakeDevice` that actually returns a descriptor.
-- **CG-3** — the `state.md` note confirming the gate cleared.
+| Date | samvada | Card | Result |
+|---|---|---|---|
+| 2026-11-16 | 1.0.1 | NVIDIA (nouveau) | both phases passed |
+| 2026-11-17 | 1.1.2 | AMD (amdgpu) and NVIDIA (nouveau) | both phases passed on each |
+| 2026-12-07 | 1.1.2 | AMD (amdgpu) | both phases passed, and a refused configure gave the card back |
 
-**A `TakeDevice` that transfers a real descriptor has never run,
-by anyone.** 1.0.1 narrows this: the `SCM_RIGHTS` reply path is
-now proven end to end on the live bus through `Inhibit`, which
-returns an fd unprivileged and needs no seat. What remains
-unverified is logind's `TakeDevice` authorisation and DRM-master
-semantics on a seated host — not samvada's ability to receive a
-descriptor.
+mabda records them in its CHANGELOG, 4.4.0 and 4.5.3; the samvada
+version is what it states there or what it pinned at the time.
 
-**The cheap de-gate, still untried**: a dedicated **text VT** — a
-seated session with no compositor holding master — or attaching a
-seat with `loginctl`. Every prior plan either deferred to hardware
-or proposed running from the maintainer's graphical session, which
-can black-screen the user. Try this before accepting the gate as
-immovable.
+What it does not show: an input device taken from logind, a VT switch
+while a device is held, or anything about 1.1.3, which has run only
+unseated.
 
 ---
 
@@ -107,13 +108,25 @@ immovable.
   Probably qemu's ancillary-data emulation (1.1.1 saw the same cause in
   two asserts); settle it on real aarch64 hardware before calling the
   truncated-set refusal aarch64-proven.
-- [ ] **The EINTR retries are untested** (P1-5). Since 1.1.2 EINTR is
-  retried on the call path, in the wait and in the handshake, under the
-  deadline, but no test reaches those branches: the stdlib cannot install
-  a signal handler, the suites spawn no second process, and the
-  re-verification's 60 SIGSTOP/SIGCONT cycles never got there, since
-  `poll` restarts transparently (`docs/audit/2026-10-29-p1-audit.md`
-  § Still open).
+- [ ] **Two shapes `tools/security_scan.py` misreads.** It reads every
+  arm of a conditional region, where the compiler reads only the one it
+  takes. 1.1.2's scan missed both as well, and no file in the repo has
+  either.
+  - A path split by `+` with a conditional directive between its pieces.
+    `"/e" +`, then `"zz" +` inside a false `#ifdef`, then `"tc/hostname"`
+    compiles to `/etc/hostname` on 6.7.24 and scans clean; so does
+    `"/e" +` followed by `"zz"` in the false arm and `"tc/hostname"` in
+    the `#else` arm. Repair: make a `+` join that crosses a conditional
+    directive a finding.
+  - A module-scope `var b[N]` of 8,192 to 65,535 words (64 KB to just
+    under 512 KB) after a fn that has a `{` too many when every arm is
+    read: both arms of an `#ifdef` / `#else` open the same `if`, or a
+    false arm opens one. The scan finds no end to that fn, takes the rest
+    of the file for its body and counts the array in bytes. A typed
+    `var b: i64[N]` there is counted right. Repair: when the closing
+    brace is not found, count what follows as module scope.
+
+  Each repair needs its shape as a control in `--self-test`.
 
 **Standing rule for audit work: every item closes with evidence,
 never with "the code was reviewed".** AUDIT-4 survived five releases
@@ -144,9 +157,9 @@ would have to re-implement (ADR-0001 §Neutral).
   message's descriptors stayed queued for the next `TakeDevice`
   (P1-1). Both target arches are little-endian.
 - Thread safety. samvada is single-threaded by design; module
-  scope state has no locking and consumers must serialize. `var
-  buf[N]` being static inside a fn is a structural reason this is
-  hard, not merely undone.
+  scope state has no locking and consumers must serialize. The
+  connection, the receive buffer and the descriptor queue are all
+  single module-scope arrays, so this is a redesign, not a lock.
 
 ---
 
@@ -179,8 +192,8 @@ native backend shipped and reached parity. One rung is still live:
   — session control scoped to device ownership; session signals not
   surfaced.
 - **A toolchain bump runs the seated-host path as well as the unseated
-  one.** Not yet met at 1.0.2 or 1.1.0, for want of a seat that is not
-  the maintainer's graphical session — the CG lane's cheap de-gate
-  would settle it.
+  one.** Not met at 1.0.2, 1.1.0 or 1.1.3. mabda's test (§ The seated
+  run) is how: it needs a text console with the display manager stopped,
+  so the maintainer runs it.
 
 The history of how each was reached is in the CHANGELOG and the ADRs.
